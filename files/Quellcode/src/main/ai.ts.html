@@ -1,0 +1,123 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/main/ai.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/main/ai.ts</p><h1>Quellcode/src/main/ai.ts</h1><p>18187 Bytes, SHA-256 7287dad19a81136766c69a97f6893a4ceac8c903efcdc54cb502c15a53bfd4de</p><p><a href="../../../../raw/Quellcode/src/main/ai.ts.txt">Rohtext</a></p><pre><code>import type { Chat, ChatMsg, Doc } from &#x27;../shared/types&#x27;
+import { AtlasError } from &#x27;../shared/errors&#x27;
+import { addDays, addMonths, todayISO } from &#x27;../core/dates&#x27;
+import { accountsSnapshot, anomalies, categoryBreakdown, forecastPeriod, insights, limitsReport, netWorthSeries, overview, recurring } from &#x27;../core/analytics&#x27;
+import { holdings, performance } from &#x27;../core/portfolio&#x27;
+import { affordability, compoundReport, projectLiquidity } from &#x27;../core/future&#x27;
+import { uid } from &#x27;../core/finance&#x27;
+import { norm } from &#x27;../core/categorize&#x27;
+
+const E = (c: number) =&gt; Math.round(c) / 100
+const range = (i: any) =&gt; ({ from: i?.from ?? addMonths(todayISO(), -12), to: i?.to ?? todayISO() })
+const obj = (props: Record&lt;string, any&gt;, req: string[] = []) =&gt; ({ type: &#x27;object&#x27;, properties: props, required: req })
+const R = { from: { type: &#x27;string&#x27;, description: &#x27;Start YYYY-MM-DD&#x27; }, to: { type: &#x27;string&#x27;, description: &#x27;Ende YYYY-MM-DD&#x27; } }
+export const TOOLS = [
+  { name: &#x27;get_overview&#x27;, description: &#x27;Kennzahlen je Periode: Einnahmen, Ausgaben, Netto, Sparquote, investiert, Salden/Vermögen. Standard: letzte 12 Monate.&#x27;, input_schema: obj(R) },
+  { name: &#x27;get_categories&#x27;, description: &#x27;Ausgaben nach Kategorie (mit Unterkategorien und Monatsverlauf) im Zeitraum.&#x27;, input_schema: obj(R) },
+  { name: &#x27;search_transactions&#x27;, description: &#x27;Buchungen suchen/filtern. Gibt höchstens 40 Zeilen zurück; nutze Filter statt alles zu laden.&#x27;, input_schema: obj({ ...R, text: { type: &#x27;string&#x27; }, category: { type: &#x27;string&#x27;, description: &#x27;Kategoriename (Teilstring)&#x27; }, account: { type: &#x27;string&#x27;, description: &#x27;Kontoname (Teilstring)&#x27; }, kind: { type: &#x27;string&#x27;, enum: [&#x27;income&#x27;, &#x27;expense&#x27;, &#x27;transfer&#x27;, &#x27;trade&#x27;, &#x27;dividend&#x27;, &#x27;interest&#x27;, &#x27;bonus&#x27;, &#x27;tax&#x27;, &#x27;fee&#x27;] }, min_eur: { type: &#x27;number&#x27; }, max_eur: { type: &#x27;number&#x27; }, limit: { type: &#x27;number&#x27; } }) },
+  { name: &#x27;get_limits&#x27;, description: &#x27;Haushalts-Limits (Prozent der Einnahmen), Ist, Abweichung, Verteilungsplan Soll/Ist je Periode sowie ehrlicher Rückblick (Trefferquote).&#x27;, input_schema: obj(R) },
+  { name: &#x27;get_net_worth&#x27;, description: &#x27;Vermögensverlauf (Konten + Depot) mit Punkten über die Zeit.&#x27;, input_schema: obj({ ...R, points: { type: &#x27;number&#x27; } }) },
+  { name: &#x27;get_portfolio&#x27;, description: &#x27;Depot: Positionen, Einstand, Wert, Gewinn, XIRR-Rendite, Datenstand der Kurse.&#x27;, input_schema: obj({}) },
+  { name: &#x27;forecast_period&#x27;, description: &#x27;Hochrechnung der laufenden Periode (Monatsende) mit Bandbreite und Ampel gegen das Konsumbudget.&#x27;, input_schema: obj({}) },
+  { name: &#x27;compound&#x27;, description: &#x27;Zinseszins-/Sparplan-Rechner mit exakten Formeln, Monte-Carlo-Bandbreite, Rückwärtsrechnung (Zielbetrag). Raten als Dezimalzahl (0.07 = 7 %).&#x27;, input_schema: obj({ pv: { type: &#x27;number&#x27;, description: &#x27;Startkapital €&#x27; }, pmt: { type: &#x27;number&#x27;, description: &#x27;Monatliche Sparrate €&#x27; }, rPa: { type: &#x27;number&#x27; }, sigmaPa: { type: &#x27;number&#x27;, description: &#x27;Jährliche Schwankung, z. B. 0.15&#x27; }, years: { type: &#x27;number&#x27; }, timing: { type: &#x27;string&#x27;, enum: [&#x27;end&#x27;, &#x27;begin&#x27;] }, target: { type: &#x27;number&#x27; }, inflPa: { type: &#x27;number&#x27; }, terPa: { type: &#x27;number&#x27; }, pmtGrowthPa: { type: &#x27;number&#x27; } }, [&#x27;pv&#x27;, &#x27;pmt&#x27;, &#x27;rPa&#x27;, &#x27;years&#x27;]) },
+  { name: &#x27;project_liquidity&#x27;, description: &#x27;Liquiditätszeitstrahl in die Zukunft inkl. geplanter Ereignisse und Bandbreite.&#x27;, input_schema: obj({ months: { type: &#x27;number&#x27; } }) },
+  { name: &#x27;affordability&#x27;, description: &#x27;Kann ich mir eine einmalige Ausgabe leisten? Ampel + Liquiditätsminimum.&#x27;, input_schema: obj({ amount_eur: { type: &#x27;number&#x27; }, date: { type: &#x27;string&#x27; } }, [&#x27;amount_eur&#x27;, &#x27;date&#x27;]) },
+  { name: &#x27;get_recurring&#x27;, description: &#x27;Erkannte wiederkehrende Zahlungen (Abos, Verträge, Gehalt).&#x27;, input_schema: obj({}) },
+  { name: &#x27;get_anomalies&#x27;, description: &#x27;Ungewöhnliche Kategorien/Zahlungen (robuste Statistik).&#x27;, input_schema: obj(R) },
+  { name: &#x27;get_insights&#x27;, description: &#x27;Wichtigste aktuelle Erkenntnisse und Warnungen.&#x27;, input_schema: obj({}) },
+  { name: &#x27;get_accounts&#x27;, description: &#x27;Konten mit Rolle, Saldo, Depotwert, Datenstand, Kontoabgleich.&#x27;, input_schema: obj({}) },
+  { name: &#x27;get_plan&#x27;, description: &#x27;Haushaltspläne (Versionen), Epochen und geplante Ereignisse.&#x27;, input_schema: obj({}) },
+  { name: &#x27;list_report_templates&#x27;, description: &#x27;PDF-Berichtsvorlagen und ihre Abschnitte.&#x27;, input_schema: obj({}) }
+]
+export function runTool(doc: Doc, name: string, i: any): any {
+  const share = doc.settings.ai.shareMerchants
+  switch (name) {
+    case &#x27;get_overview&#x27;: { const o = overview(doc, range(i)); return { range: o.range, income: E(o.incomeCents), expense: E(o.expenseCents), net: E(o.netCents), savingsRate: o.savingsRate, invested: E(o.investedCents), reserve: E(o.reserveCents), avgMonthlyExpense: E(o.avgMonthlyExpense), unclassified: o.unclassified, netWorth: E(o.snapshot.totalCents), liquid: E(o.snapshot.liquidCents), months: o.months.map((m) =&gt; ({ k: m.key, in: E(m.income), out: E(m.expense), net: E(m.net), partial: m.partial || undefined })) } }
+    case &#x27;get_categories&#x27;: { const b = categoryBreakdown(doc, range(i)); return { total: E(b.total), months: b.keys, items: b.items.slice(0, 14).map((c) =&gt; ({ name: c.name, eur: E(c.cents), share: Math.round(c.share * 1000) / 10, n: c.count, monthly: c.monthly.map(E), sub: c.children.slice(0, 5).map((s) =&gt; ({ name: s.name, eur: E(s.cents) })) })) } }
+    case &#x27;search_transactions&#x27;: {
+      const r = range(i), q = norm(i?.text ?? &#x27;&#x27;), cat = norm(i?.category ?? &#x27;&#x27;), acc = norm(i?.account ?? &#x27;&#x27;), lim = Math.min(40, i?.limit ?? 25)
+      const rows = doc.transactions.filter((t) =&gt; t.date &gt;= r.from &amp;&amp; t.date &lt;= r.to &amp;&amp; (!i?.kind || t.kind === i.kind) &amp;&amp; (!q || norm(t.counterparty + &#x27; &#x27; + t.purpose).includes(q)) &amp;&amp; (!acc || norm(doc.accounts.find((a) =&gt; a.id === t.accountId)?.name ?? &#x27;&#x27;).includes(acc)) &amp;&amp; (!cat || norm(doc.categories.find((c) =&gt; c.id === t.categoryId)?.name ?? &#x27;&#x27;).includes(cat)) &amp;&amp; (i?.min_eur == null || Math.abs(t.amountCents) &gt;= i.min_eur * 100) &amp;&amp; (i?.max_eur == null || Math.abs(t.amountCents) &lt;= i.max_eur * 100))
+      return { matches: rows.length, sum: E(rows.reduce((s, t) =&gt; s + t.amountCents, 0)), rows: rows.slice(0, lim).map((t) =&gt; ({ d: t.date, who: share ? t.counterparty.slice(0, 40) : &#x27;(ausgeblendet)&#x27;, why: share ? t.purpose.slice(0, 60) : &#x27;&#x27;, eur: E(t.amountCents), cat: doc.categories.find((c) =&gt; c.id === t.categoryId)?.name, kind: t.kind })) }
+    }
+    case &#x27;get_limits&#x27;: { const l = limitsReport(doc, range(i)); return { months: l.months.slice(-12).map((m) =&gt; ({ k: m.key, plan: m.plan?.name, base: E(m.baseCents), partial: m.partial || undefined, limits: m.limits.map((x) =&gt; ({ n: x.name, pct: x.pct, limit: E(x.limitCents), actual: E(x.actualCents), ok: x.ok })), dist: m.distribution.map((d) =&gt; ({ n: d.name, pct: d.pct, soll: E(d.sollCents), ist: E(d.istCents) })) })), review: l.review.map((r) =&gt; ({ n: r.name, hit: Math.round(r.hitRate * 100), avgPct: r.avgActualPct &amp;&amp; Math.round(r.avgActualPct * 10) / 10, planPct: r.avgPlanPct, medianDiff: E(r.medianDiffCents), trend: r.trend })) } }
+    case &#x27;get_net_worth&#x27;: { const s = netWorthSeries(doc, range(i), Math.min(36, i?.points ?? 18)); return { accounts: s.accounts.map((a) =&gt; a.name), points: s.points.map((p) =&gt; ({ d: p.date, total: E(p.totalCents), depot: E(p.depotCents), depotExact: Math.round(p.depotExactShare * 100) })) } }
+    case &#x27;get_portfolio&#x27;: { const h = holdings(doc), p = performance(doc); return { perf: p &amp;&amp; { asOf: p.asOf, value: E(p.valueCents), invested: E(p.investedCents), gain: E(p.gainCents), gainPct: p.gainPct, xirr: p.xirr, staleDays: p.stale }, holdings: h.filter((x) =&gt; x.shares &gt; 0).map((x) =&gt; ({ n: x.name, shares: Math.round(x.shares * 1e4) / 1e4, cost: E(x.costCents), value: x.valueCents &amp;&amp; E(x.valueCents), plPct: x.plPct, w: Math.round(x.weight * 1000) / 10, priceQuality: x.quality })) } }
+    case &#x27;forecast_period&#x27;: { const f = forecastPeriod(doc); return { period: f.label, day: f.day, days: f.days, soFar: E(f.soFarCents), projected: E(f.projectedCents), low: E(f.lowCents), high: E(f.highCents), budget: E(f.allowanceCents), light: f.light, dailyAllowance: f.dailyAllowanceCents &amp;&amp; E(f.dailyAllowanceCents), method: f.method } }
+    case &#x27;compound&#x27;: { const c = compoundReport({ pv: i.pv, pmt: i.pmt, rPa: i.rPa, sigmaPa: i.sigmaPa ?? 0.15, years: i.years, timing: i.timing ?? &#x27;end&#x27;, target: i.target, inflPa: i.inflPa, terPa: i.terPa, pmtGrowthPa: i.pmtGrowthPa, paths: 3000 }); const keep = (a: number[]) =&gt; a.filter((_, k) =&gt; k % Math.max(1, Math.floor(a.length / 8)) === 0 || k === a.length - 1); return { fv: Math.round(c.fv), fvReal: Math.round(c.fvReal), contributed: Math.round(c.contributed), gain: Math.round(c.gain), requiredPmt: c.requiredPmt &amp;&amp; Math.round(c.requiredPmt * 100) / 100, monthsToTarget: c.monthsToTarget, targetDate: c.targetDate, probTargetAtEnd: c.probTargetAtEnd, mc: { p05: Math.round(c.mc.final.p05), p25: Math.round(c.mc.final.p25), p50: Math.round(c.mc.final.p50), p75: Math.round(c.mc.final.p75), p95: Math.round(c.mc.final.p95), probLoss: c.mc.probLoss }, years: keep(c.series.labels), det: keep(c.series.deterministic).map(Math.round) } }
+    case &#x27;project_liquidity&#x27;: { const p = projectLiquidity(doc, { months: Math.min(60, i?.months ?? 12) }); return { start: E(p.startCents), monthlyNet: E(p.monthlyNetCents), sd: E(p.monthlySdCents), lowest: E(p.lowestCents), lowestAt: p.lowestAt, probBelowZero: p.probBelowZero, points: p.points.filter((_, k) =&gt; k % 2 === 1 || k === p.points.length - 1).map((x) =&gt; ({ k: x.key, exp: E(x.expected), lo: E(x.low), hi: E(x.high), ev: x.events.join(&#x27;,&#x27;) || undefined })) } }
+    case &#x27;affordability&#x27;: { const a = affordability(doc, { amountCents: Math.round(i.amount_eur * 100), date: i.date }); return { verdict: a.verdict, lowestWith: E(a.withIt.lowestCents), lowestAt: a.withIt.lowestAt, probBelowZero: a.withIt.probBelowZero, lowestWithout: E(a.without.lowestCents) } }
+    case &#x27;get_recurring&#x27;: return recurring(doc).slice(0, 25).map((r) =&gt; ({ who: share ? r.merchant : &#x27;(ausgeblendet)&#x27;, dir: r.direction, avg: E(r.avgCents), period: r.period, monthly: E(r.monthlyCents), next: r.nextDate, change: Math.round(r.changePct * 100) }))
+    case &#x27;get_anomalies&#x27;: return anomalies(doc, range(i)).map((a) =&gt; ({ title: a.title, text: a.text }))
+    case &#x27;get_insights&#x27;: return insights(doc).slice(0, 8).map((x) =&gt; ({ level: x.level, title: x.title, text: x.text }))
+    case &#x27;get_accounts&#x27;: { const s = accountsSnapshot(doc); return { total: E(s.totalCents), liquid: E(s.liquidCents), accounts: s.rows.map((r) =&gt; ({ name: r.name, role: r.role, type: r.type, cash: E(r.cashCents), depot: E(r.depotCents), lastTx: r.lastTxDate })), gaps: s.reconcile.length } }
+    case &#x27;get_plan&#x27;: return { plans: doc.plans.map((p) =&gt; ({ name: p.name, from: p.validFrom, base: p.baseMode, reserveMonths: p.reserveTargetMonths, dist: p.distribution.map((d) =&gt; ({ acc: doc.accounts.find((a) =&gt; a.id === d.accountId)?.name, pct: d.pct })), limits: p.limits.map((l) =&gt; ({ cat: doc.categories.find((c) =&gt; c.id === l.categoryId)?.name, pct: l.pct })) })), epochs: doc.epochs.map((e) =&gt; ({ name: e.name, from: e.from, to: e.to })), events: doc.events.map((e) =&gt; ({ name: e.name, eur: E(e.cents), date: e.date, kind: e.kind, every: e.everyMonths })) }
+    case &#x27;list_report_templates&#x27;: return doc.reportTemplates.map((t) =&gt; ({ id: t.id, name: t.name, kind: t.kind, sections: t.sections.map((s) =&gt; `${s.id}${s.enabled ? &#x27;&#x27; : &#x27; (aus)&#x27;}`) }))
+    default: throw new Error(&#x27;Unbekanntes Werkzeug &#x27; + name)
+  }
+}
+export function digest(doc: Doc): string {
+  const tx = doc.transactions, first = tx.reduce((m, t) =&gt; (!m || t.date &lt; m ? t.date : m), &#x27;&#x27;), last = tx.reduce((m, t) =&gt; (t.date &gt; m ? t.date : m), &#x27;&#x27;)
+  const plan = [...doc.plans].sort((a, b) =&gt; (a.validFrom &lt; b.validFrom ? 1 : -1))[0]
+  return [`Heute: ${todayISO()}. Daten: ${tx.length} Buchungen von ${first || &#x27;–&#x27;} bis ${last || &#x27;–&#x27;}.`, `Konten: ${doc.accounts.filter((a) =&gt; !a.archived).map((a) =&gt; `${a.name} [${a.role}/${a.type}]`).join(&#x27;; &#x27;) || &#x27;keine&#x27;}.`, `Periode: ${doc.settings.periodStartDay &lt;= 1 ? &#x27;Kalendermonat&#x27; : &#x27;ab dem &#x27; + doc.settings.periodStartDay + &#x27;.&#x27;}.`, plan ? `Aktueller Plan „${plan.name}“ ab ${plan.validFrom} (Basis ${plan.baseMode === &#x27;avg3&#x27; ? &#x27;Ø 3 Monate&#x27; : &#x27;laufender Monat&#x27;}); Limits in % der Einnahmen.` : &#x27;Noch kein Haushaltsplan.&#x27;, doc.epochs.length ? `Epochen: ${doc.epochs.map((e) =&gt; `${e.name} (${e.from}–${e.to})`).join(&#x27;; &#x27;)}.` : &#x27;&#x27;].filter(Boolean).join(&#x27;\n&#x27;)
+}
+const SYSTEM = (d: string) =&gt; `Du bist ATLAS, der Finanzassistent in einem lokalen, privaten Finanzprogramm (Haushalt, Konten, Depot, Planung, Zukunft). Der Nutzer hat nur sich selbst; du hast lesenden Zugriff auf seine Daten über Werkzeuge.
+Regeln:
+1. Alle Zahlen kommen aus Werkzeugen. Nie schätzen oder erfinden. Frage gezielt ab (kleiner Zeitraum, passendes Werkzeug), nicht alles auf einmal.
+2. Schwierige Rechnungen (Zinseszins, Prognosen, Leistbarkeit) macht ATLAS mit den Werkzeugen compound, project_liquidity, affordability, forecast_period. Du erklärst die Ergebnisse.
+3. Antworte knapp und klar auf Deutsch. Beträge in €, immer mit Zeitraum und genannten Annahmen. Nenne Unsicherheit (Bandbreiten statt Einzelzahl).
+4. ATLAS führt nichts aus (keine Überweisungen, keine Käufe). Keine Anlageberatung: Zukunftswerte sind Modelle mit Annahmen, keine Prognosen.
+5. Fehlen Daten oder sind sie veraltet, sag es und nenne, was fehlt.
+Kontext:
+${d}`
+
+export interface AiDeps { fetch?: typeof fetch; progress?: (e: { type: &#x27;tool&#x27;; name: string }) =&gt; void }
+const trunc = (o: any) =&gt; { const s = JSON.stringify(o); return s.length &gt; 7000 ? s.slice(0, 7000) + &#x27;…(gekürzt, Zeitraum/Filter verkleinern)&#x27; : s }
+async function post(url: string, headers: Record&lt;string, string&gt;, body: any, f: typeof fetch) {
+  let res: Response
+  try { res = await f(url, { method: &#x27;POST&#x27;, headers: { &#x27;content-type&#x27;: &#x27;application/json&#x27;, ...headers }, body: JSON.stringify(body) }) } catch (e: any) { throw new AtlasError(&#x27;ATL-4004&#x27;, e?.message) }
+  const text = await res.text(); let j: any; try { j = JSON.parse(text) } catch { j = {} }
+  if (!res.ok) { const msg = j?.error?.message ?? text.slice(0, 200); throw new AtlasError(res.status === 429 || res.status === 529 ? &#x27;ATL-4003&#x27; : &#x27;ATL-4002&#x27;, `${res.status} ${msg}`) }
+  return j
+}
+function history(chat: Chat, turns: number) { // nur Text der letzten Runden, keine Werkzeug-Ergebnisse → Kontext bleibt klein
+  const msgs = chat.messages.filter((m) =&gt; m.text), keep = msgs.slice(-turns * 2)
+  const out = keep.map((m) =&gt; ({ role: m.role, text: m.text.slice(0, 3000) }))
+  while (out.length &amp;&amp; out[0]!.role !== &#x27;user&#x27;) out.shift()
+  return out
+}
+export async function chatTurn(doc: Doc, chatId: string | null, text: string, deps: AiDeps = {}): Promise&lt;Chat&gt; {
+  const f = deps.fetch ?? fetch, ai = doc.settings.ai, key = doc.secrets.aiKeys[ai.provider]
+  if (!key) throw new AtlasError(&#x27;ATL-4001&#x27;)
+  let chat = chatId ? doc.chats.find((c) =&gt; c.id === chatId) : undefined
+  if (!chat) { chat = { id: uid(), title: text.slice(0, 48), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), messages: [] }; doc.chats.unshift(chat) }
+  const hist = history(chat, ai.historyTurns), usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, used: NonNullable&lt;ChatMsg[&#x27;tools&#x27;]&gt; = []
+  const sys = SYSTEM(digest(doc)); let answer = &#x27;&#x27;
+  chat.messages.push({ role: &#x27;user&#x27;, text, at: new Date().toISOString() })
+  const exec = (name: string, input: any) =&gt; { let out: string; try { out = trunc(runTool(doc, name, input)) } catch (e: any) { out = `Fehler: ${e?.message}` } used.push({ name, input, bytes: out.length }); deps.progress?.({ type: &#x27;tool&#x27;, name }); return out }
+  if (ai.provider === &#x27;anthropic&#x27;) {
+    const tools = TOOLS.map((t, i) =&gt; (i === TOOLS.length - 1 ? { ...t, cache_control: { type: &#x27;ephemeral&#x27; } } : t))
+    const msgs: any[] = [...hist.map((h) =&gt; ({ role: h.role, content: h.text })), { role: &#x27;user&#x27;, content: text }]
+    for (let step = 0; step &lt; 6; step++) {
+      const j = await post(&#x27;https://api.anthropic.com/v1/messages&#x27;, { &#x27;x-api-key&#x27;: key, &#x27;anthropic-version&#x27;: &#x27;2023-06-01&#x27; }, { model: ai.model, max_tokens: ai.maxTokens, system: [{ type: &#x27;text&#x27;, text: sys, cache_control: { type: &#x27;ephemeral&#x27; } }], tools, messages: msgs }, f)
+      usage.input += j.usage?.input_tokens ?? 0; usage.output += j.usage?.output_tokens ?? 0; usage.cacheRead += j.usage?.cache_read_input_tokens ?? 0; usage.cacheWrite += j.usage?.cache_creation_input_tokens ?? 0
+      const blocks: any[] = j.content ?? [], calls = blocks.filter((b) =&gt; b.type === &#x27;tool_use&#x27;)
+      answer = blocks.filter((b) =&gt; b.type === &#x27;text&#x27;).map((b) =&gt; b.text).join(&#x27;\n&#x27;).trim()
+      if (j.stop_reason !== &#x27;tool_use&#x27; || !calls.length) break
+      msgs.push({ role: &#x27;assistant&#x27;, content: blocks }); msgs.push({ role: &#x27;user&#x27;, content: calls.map((c) =&gt; ({ type: &#x27;tool_result&#x27;, tool_use_id: c.id, content: exec(c.name, c.input) })) })
+    }
+  } else {
+    const tools = TOOLS.map((t) =&gt; ({ type: &#x27;function&#x27;, function: { name: t.name, description: t.description, parameters: t.input_schema } }))
+    const msgs: any[] = [{ role: &#x27;system&#x27;, content: sys }, ...hist.map((h) =&gt; ({ role: h.role, content: h.text })), { role: &#x27;user&#x27;, content: text }]
+    for (let step = 0; step &lt; 6; step++) {
+      const j = await post(&#x27;https://api.openai.com/v1/chat/completions&#x27;, { authorization: `Bearer ${key}` }, { model: ai.model, max_completion_tokens: ai.maxTokens, tools, messages: msgs }, f)
+      usage.input += j.usage?.prompt_tokens ?? 0; usage.output += j.usage?.completion_tokens ?? 0; usage.cacheRead += j.usage?.prompt_tokens_details?.cached_tokens ?? 0
+      const m = j.choices?.[0]?.message; answer = (m?.content ?? &#x27;&#x27;).trim()
+      if (!m?.tool_calls?.length) break
+      msgs.push(m); for (const c of m.tool_calls) { let args: any = {}; try { args = JSON.parse(c.function.arguments || &#x27;{}&#x27;) } catch { /* leer */ } msgs.push({ role: &#x27;tool&#x27;, tool_call_id: c.id, content: exec(c.function.name, args) }) }
+    }
+  }
+  chat.messages.push({ role: &#x27;assistant&#x27;, text: answer || &#x27;(keine Antwort)&#x27;, at: new Date().toISOString(), tools: used, usage })
+  chat.updatedAt = new Date().toISOString()
+  return chat
+}
+</code></pre></body></html>

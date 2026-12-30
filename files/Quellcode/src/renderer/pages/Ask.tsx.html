@@ -1,0 +1,31 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/renderer/pages/Ask.tsx</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../../index.html">Start</a> / Quellcode/src/renderer/pages/Ask.tsx</p><h1>Quellcode/src/renderer/pages/Ask.tsx</h1><p>4477 Bytes, SHA-256 1c5bfdd94ca78348338e729b98d2b156ef70731271080f8d483e58b169148930</p><p><a href="../../../../../raw/Quellcode/src/renderer/pages/Ask.tsx.txt">Rohtext</a></p><pre><code>import { useEffect, useRef, useState } from &#x27;react&#x27;
+import { call, onEvent } from &#x27;../api&#x27;
+import { Badge, Btn, Card, Md, useApp, useData, errMsg } from &#x27;../ui&#x27;
+const IDEAS = [&#x27;Wo habe ich zuletzt mein Budget überschritten?&#x27;, &#x27;Wie steht der Monat und wo lande ich am Monatsende?&#x27;, &#x27;Welche Abos und festen Kosten habe ich, und welche sind gestiegen?&#x27;, &#x27;Wie entwickelt sich mein Vermögen in 10 Jahren, wenn ich 300 € pro Monat spare?&#x27;, &#x27;Kann ich mir im Dezember einen Laptop für 1.500 € leisten?&#x27;, &#x27;Vergleiche meine Ausgaben der letzten 6 Monate mit den 6 Monaten davor.&#x27;]
+export default function Ask() {
+  const { toast, nav } = useApp(), chats = useData&lt;any[]&gt;(&#x27;ai.chats&#x27;, {}), sec = useData&lt;any&gt;(&#x27;secrets.status&#x27;, {})
+  const [cur, setCur] = useState&lt;any&gt;(null), [text, setText] = useState(&#x27;&#x27;), [busy, setBusy] = useState(false), [tools, setTools] = useState&lt;string[]&gt;([]), end = useRef&lt;HTMLDivElement&gt;(null)
+  useEffect(() =&gt; onEvent((e) =&gt; { if (e.type === &#x27;ai&#x27;) setTools((t) =&gt; [...t, e.name]) }), [])
+  useEffect(() =&gt; { end.current?.scrollIntoView({ behavior: &#x27;smooth&#x27; }) }, [cur?.messages?.length, busy])
+  const open = async (id: string) =&gt; setCur(await call(&#x27;ai.chat.get&#x27;, { id }))
+  const send = async (q?: string) =&gt; {
+    const t = (q ?? text).trim(); if (!t || busy) return
+    setBusy(true); setTools([]); setText(&#x27;&#x27;); setCur((c: any) =&gt; ({ ...(c ?? { id: null, messages: [] }), messages: [...(c?.messages ?? []), { role: &#x27;user&#x27;, text: t, at: new Date().toISOString() }] }))
+    try { const c = await call(&#x27;ai.chat&#x27;, { chatId: cur?.id ?? null, text: t }); setCur(c); chats.reload() } catch (e) { toast(errMsg(e), &#x27;err&#x27;); if (cur?.id) await open(cur.id) } finally { setBusy(false) }
+  }
+  const noKey = sec.data &amp;&amp; !sec.data.anthropic &amp;&amp; !sec.data.openai
+  return &lt;div className=&quot;chat&quot;&gt;
+    &lt;div className=&quot;list&quot;&gt;&lt;Btn onClick={() =&gt; setCur(null)}&gt;+ Neuer Chat&lt;/Btn&gt;&lt;div style={{ height: 10 }} /&gt;{(chats.data ?? []).map((c) =&gt; &lt;div key={c.id} className={&#x27;list-item&#x27; + (cur?.id === c.id ? &#x27; on&#x27; : &#x27;&#x27;)} onClick={() =&gt; open(c.id)}&gt;&lt;b style={{ color: &#x27;var(--ink)&#x27;, fontSize: 13 }}&gt;{c.title}&lt;/b&gt;&lt;small&gt;{new Date(c.updatedAt).toLocaleDateString(&#x27;de-DE&#x27;)} · {c.n} Nachrichten&lt;/small&gt;&lt;/div&gt;)}
+      {(chats.data?.length ?? 0) &gt; 0 &amp;&amp; &lt;Btn kind=&quot;danger&quot; small onClick={async () =&gt; { if (confirm(&#x27;Alle Chats unwiderruflich löschen?&#x27;)) { await call(&#x27;ai.chat.deleteAll&#x27;); setCur(null); chats.reload() } }}&gt;Alle Chats löschen&lt;/Btn&gt;}&lt;/div&gt;
+    &lt;div className=&quot;main&quot;&gt;
+      {cur?.id &amp;&amp; &lt;div className=&quot;row c&quot; style={{ padding: &#x27;8px 16px&#x27;, borderBottom: &#x27;1px solid var(--line2)&#x27; }}&gt;&lt;b style={{ color: &#x27;var(--ink)&#x27; }}&gt;{cur.title}&lt;/b&gt;&lt;div className=&quot;grow&quot; /&gt;&lt;Btn small kind=&quot;danger&quot; onClick={async () =&gt; { await call(&#x27;ai.chat.delete&#x27;, { id: cur.id }); setCur(null); chats.reload() }}&gt;Chat löschen&lt;/Btn&gt;&lt;/div&gt;}
+      &lt;div className=&quot;msgs&quot;&gt;
+        {!cur?.messages?.length &amp;&amp; &lt;div&gt;&lt;h3 style={{ marginBottom: 6 }}&gt;Frag deine Finanzdaten&lt;/h3&gt;&lt;p className=&quot;note&quot; style={{ marginTop: 0 }}&gt;Die KI sieht alles außer Passwörtern und Schlüsseln, aber nur über gezielte Abfragen. Rechnungen macht ATLAS selbst, die KI erklärt sie.{noKey &amp;&amp; &lt;&gt; &lt;b className=&quot;warn&quot;&gt;Noch kein API-Schlüssel hinterlegt.&lt;/b&gt; &lt;a style={{ color: &#x27;var(--gold)&#x27;, cursor: &#x27;pointer&#x27; }} onClick={() =&gt; nav(&#x27;settings&#x27;)}&gt;Einstellungen → KI&lt;/a&gt;&lt;/&gt;}&lt;/p&gt;{IDEAS.map((i) =&gt; &lt;span key={i} className=&quot;chip&quot; onClick={() =&gt; send(i)}&gt;{i}&lt;/span&gt;)}&lt;/div&gt;}
+        {(cur?.messages ?? []).map((m: any, i: number) =&gt; &lt;div key={i} className={&#x27;msg &#x27; + m.role}&gt;{m.role === &#x27;assistant&#x27; ? &lt;Md text={m.text} /&gt; : m.text}
+          {m.role === &#x27;assistant&#x27; &amp;&amp; &lt;div className=&quot;meta&quot;&gt;{m.tools?.length ? &lt;&gt;Abfragen: {[...new Set(m.tools.map((t: any) =&gt; t.name))].join(&#x27;, &#x27;)} · &lt;/&gt; : null}{m.usage ? `${m.usage.input} Tokens ein${m.usage.cacheRead ? ` (davon ${m.usage.cacheRead} aus dem Zwischenspeicher)` : &#x27;&#x27;}, ${m.usage.output} aus` : &#x27;&#x27;}&lt;/div&gt;}&lt;/div&gt;)}
+        {busy &amp;&amp; &lt;div className=&quot;msg assistant&quot;&gt;&lt;span className=&quot;mute&quot;&gt;ATLAS rechnet{tools.length ? ` … (${tools.slice(-1)[0]})` : &#x27; …&#x27;}&lt;/span&gt;&lt;/div&gt;}&lt;div ref={end} /&gt;&lt;/div&gt;
+      &lt;div className=&quot;chatin&quot;&gt;&lt;textarea value={text} onChange={(e) =&gt; setText(e.target.value)} onKeyDown={(e) =&gt; { if (e.key === &#x27;Enter&#x27; &amp;&amp; !e.shiftKey) { e.preventDefault(); void send() } }} placeholder=&quot;Frage stellen … (Enter sendet, Umschalt+Enter neue Zeile)&quot; /&gt;&lt;Btn disabled={busy || !text.trim() || noKey} onClick={() =&gt; send()}&gt;Senden&lt;/Btn&gt;&lt;/div&gt;
+    &lt;/div&gt;&lt;/div&gt;
+}
+void Badge; void Card
+</code></pre></body></html>

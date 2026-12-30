@@ -1,0 +1,246 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/finance.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/finance.ts</p><h1>Quellcode/src/core/finance.ts</h1><p>18638 Bytes, SHA-256 989f27fa1b6839066b0f712ef248c36c034155b3ac770052645ff69b4acdee18</p><p><a href="../../../../raw/Quellcode/src/core/finance.ts.txt">Rohtext</a></p><pre><code>import type { Account, Doc, Kind, Plan, ReportTemplate, Settings, Tx } from &#x27;../shared/types&#x27;
+import { DEFAULT_CATEGORIES, DEFAULT_INCOME_SOURCES, DEFAULT_RULES, classify, norm, normMerchant, sortRules } from &#x27;./categorize&#x27;
+import { ParsedRow, fingerprint, planImport } from &#x27;./importers&#x27;
+import { addDays, diffDays, monthKey, monthStart } from &#x27;./dates&#x27;
+
+export const uid = (): string =&gt; (globalThis as any).crypto.randomUUID()
+export const SCHEMA_VERSION = 1
+export const APP_VERSION = &#x27;0.1.0&#x27;
+export const net = (t: Tx) =&gt; t.amountCents + (t.feeCents ?? 0) + (t.taxCents ?? 0)
+
+export const DEFAULT_SETTINGS: Settings = {
+  periodStartDay: 1, taxes: { allowanceCents: 100000, ratePct: 26.375 },
+  ai: { provider: &#x27;anthropic&#x27;, model: &#x27;claude-haiku-4-5-20251001&#x27;, maxTokens: 1500, historyTurns: 6, shareMerchants: true },
+  autolockMin: 10, backupDir: &#x27;&#x27;, ui: {}, incomeBaseDefault: &#x27;avg3&#x27;
+}
+export function defaultTemplates(): ReportTemplate[] {
+  const S = (ids: [string, string][]) =&gt; ids.map(([id, title]) =&gt; ({ id, title, enabled: true }))
+  return [
+    { id: &#x27;tpl_week&#x27;, name: &#x27;Wochenbericht&#x27;, kind: &#x27;week&#x27;, subtitle: &#x27;Kurzüberblick der Woche&#x27;, sections: S([[&#x27;kpi&#x27;, &#x27;Kennzahlen&#x27;], [&#x27;categories&#x27;, &#x27;Ausgaben nach Kategorie&#x27;], [&#x27;topTx&#x27;, &#x27;Größte Buchungen&#x27;]]) },
+    { id: &#x27;tpl_month&#x27;, name: &#x27;Monatsbericht&#x27;, kind: &#x27;month&#x27;, subtitle: &#x27;Finanzbericht des Monats&#x27;, sections: S([[&#x27;kpi&#x27;, &#x27;Kennzahlen&#x27;], [&#x27;cashflow&#x27;, &#x27;Einnahmen und Ausgaben&#x27;], [&#x27;categories&#x27;, &#x27;Ausgaben nach Kategorie&#x27;], [&#x27;limits&#x27;, &#x27;Limits: Plan gegen Ist&#x27;], [&#x27;household&#x27;, &#x27;Haushalt: Verteilung&#x27;], [&#x27;networth&#x27;, &#x27;Vermögensentwicklung&#x27;], [&#x27;insights&#x27;, &#x27;Erkenntnisse&#x27;], [&#x27;topTx&#x27;, &#x27;Größte Buchungen&#x27;]]) },
+    { id: &#x27;tpl_quarter&#x27;, name: &#x27;Quartalsbericht&#x27;, kind: &#x27;quarter&#x27;, subtitle: &#x27;Finanzbericht des Quartals&#x27;, sections: S([[&#x27;kpi&#x27;, &#x27;Kennzahlen&#x27;], [&#x27;cashflow&#x27;, &#x27;Einnahmen und Ausgaben&#x27;], [&#x27;categories&#x27;, &#x27;Ausgaben nach Kategorie&#x27;], [&#x27;limits&#x27;, &#x27;Limits: Plan gegen Ist&#x27;], [&#x27;household&#x27;, &#x27;Haushalt: Verteilung&#x27;], [&#x27;networth&#x27;, &#x27;Vermögensentwicklung&#x27;], [&#x27;portfolio&#x27;, &#x27;Depot&#x27;], [&#x27;recurring&#x27;, &#x27;Wiederkehrende Zahlungen&#x27;], [&#x27;insights&#x27;, &#x27;Erkenntnisse&#x27;]]) },
+    { id: &#x27;tpl_year&#x27;, name: &#x27;Jahresbericht&#x27;, kind: &#x27;year&#x27;, subtitle: &#x27;Finanzbericht des Jahres&#x27;, sections: S([[&#x27;kpi&#x27;, &#x27;Kennzahlen&#x27;], [&#x27;cashflow&#x27;, &#x27;Einnahmen und Ausgaben&#x27;], [&#x27;categories&#x27;, &#x27;Ausgaben nach Kategorie&#x27;], [&#x27;limits&#x27;, &#x27;Limits: Plan gegen Ist&#x27;], [&#x27;household&#x27;, &#x27;Haushalt: Verteilung&#x27;], [&#x27;networth&#x27;, &#x27;Vermögensentwicklung&#x27;], [&#x27;portfolio&#x27;, &#x27;Depot und Rendite&#x27;], [&#x27;recurring&#x27;, &#x27;Wiederkehrende Zahlungen&#x27;], [&#x27;insights&#x27;, &#x27;Erkenntnisse&#x27;]]) }
+  ]
+}
+export function newDoc(profile: &#x27;real&#x27; | &#x27;demo&#x27;): Doc {
+  return {
+    schema: SCHEMA_VERSION, meta: { id: uid(), createdAt: new Date().toISOString(), appVersion: APP_VERSION, profile },
+    settings: structuredClone(DEFAULT_SETTINGS), secrets: { aiKeys: {}, logins: {} },
+    accounts: [], categories: structuredClone(DEFAULT_CATEGORIES), incomeSources: structuredClone(DEFAULT_INCOME_SOURCES), rules: structuredClone(DEFAULT_RULES),
+    transactions: [], imports: [], balances: [], plans: [], epochs: [], events: [], valuations: [], securities: [], scenarios: [], connections: [], chats: [],
+    reportTemplates: defaultTemplates(), reports: [], importProfiles: {}, audit: []
+  }
+}
+export function audit(doc: Doc, a: string, d: any) { doc.audit.push({ t: new Date().toISOString(), a, d }); if (doc.audit.length &gt; 4000) doc.audit.splice(0, doc.audit.length - 4000) }
+
+// ---------- Buchungs-Beine (Legs): trennt Hauptbetrag, Gebühr und Steuer sowie Splits ----------
+export interface Leg { txId: string; accountId: string; date: string; cents: number; kind: Kind; categoryId?: string | null; incomeSourceId?: string | null; oneOff?: boolean; merchant: string }
+export function legsOf(t: Tx): Leg[] {
+  const out: Leg[] = []
+  const base = { txId: t.id, accountId: t.accountId, date: t.date, oneOff: t.oneOff, merchant: normMerchant(t.counterparty, t.purpose) }
+  if (t.amountCents !== 0) {
+    if (t.splits?.length) {
+      let rest = t.amountCents
+      for (const s of t.splits) { out.push({ ...base, cents: s.cents, kind: t.kind, categoryId: s.categoryId, incomeSourceId: t.incomeSourceId }); rest -= s.cents }
+      if (rest !== 0) out.push({ ...base, cents: rest, kind: t.kind, categoryId: t.categoryId, incomeSourceId: t.incomeSourceId })
+    } else out.push({ ...base, cents: t.amountCents, kind: t.kind, categoryId: t.categoryId, incomeSourceId: t.incomeSourceId })
+  }
+  if (t.feeCents) out.push({ ...base, cents: t.feeCents, kind: &#x27;fee&#x27;, categoryId: &#x27;c_gebuehren&#x27; })
+  if (t.taxCents) out.push({ ...base, cents: t.taxCents, kind: &#x27;tax&#x27;, categoryId: &#x27;c_gebuehren&#x27; })
+  return out
+}
+export const isIncomeKind = (k: Kind) =&gt; k === &#x27;income&#x27; || k === &#x27;bonus&#x27; || k === &#x27;dividend&#x27; || k === &#x27;interest&#x27;
+export const isCostKind = (k: Kind) =&gt; k === &#x27;expense&#x27; || k === &#x27;fee&#x27; || k === &#x27;tax&#x27;
+
+// ---------- Salden ----------
+export interface BalanceFn { (accountId: string, date: string): { cents: number; anchored: boolean } }
+export function makeBalanceFn(doc: Doc): BalanceFn {
+  const byAcc = new Map&lt;string, { dates: string[]; prefix: number[] }&gt;()
+  const txs = [...doc.transactions].sort((a, b) =&gt; (a.date &lt; b.date ? -1 : a.date &gt; b.date ? 1 : 0))
+  const tmp = new Map&lt;string, Tx[]&gt;()
+  for (const t of txs) { if (!tmp.has(t.accountId)) tmp.set(t.accountId, []); tmp.get(t.accountId)!.push(t) }
+  for (const [id, list] of tmp) { let s = 0; byAcc.set(id, { dates: list.map((t) =&gt; t.date), prefix: list.map((t) =&gt; (s += net(t))) }) }
+  const upto = (id: string, date: string): number =&gt; { // Summe aller Buchungen mit Datum &lt;= date
+    const e = byAcc.get(id); if (!e) return 0
+    let lo = 0, hi = e.dates.length
+    while (lo &lt; hi) { const mid = (lo + hi) &gt;&gt; 1; if (e.dates[mid]! &lt;= date) lo = mid + 1; else hi = mid }
+    return lo === 0 ? 0 : e.prefix[lo - 1]!
+  }
+  const snaps = new Map&lt;string, { date: string; cents: number }[]&gt;()
+  for (const b of doc.balances) { if (!snaps.has(b.accountId)) snaps.set(b.accountId, []); snaps.get(b.accountId)!.push(b) }
+  for (const l of snaps.values()) l.sort((a, b) =&gt; (a.date &lt; b.date ? -1 : 1))
+  return (accountId, date) =&gt; {
+    const l = snaps.get(accountId)
+    if (!l?.length) return { cents: upto(accountId, date), anchored: false }
+    let best = l[0]!, bd = Math.abs(diffDays(best.date, date))
+    for (const s of l) { const dd = Math.abs(diffDays(s.date, date)); if (dd &lt;= bd) { best = s; bd = dd } }
+    return { cents: best.cents + (upto(accountId, date) - upto(accountId, best.date)), anchored: true }
+  }
+}
+export function reconcile(doc: Doc): { accountId: string; from: string; to: string; expectedCents: number; actualCents: number; diffCents: number }[] {
+  const out: any[] = []
+  const bal = (id: string, d: string) =&gt; makeBalanceFn({ ...doc, balances: [] })(id, d).cents
+  for (const a of doc.accounts) {
+    const l = doc.balances.filter((b) =&gt; b.accountId === a.id).sort((x, y) =&gt; (x.date &lt; y.date ? -1 : 1))
+    for (let i = 1; i &lt; l.length; i++) {
+      const exp = bal(a.id, l[i]!.date) - bal(a.id, l[i - 1]!.date), act = l[i]!.cents - l[i - 1]!.cents
+      if (Math.abs(exp - act) &gt; 1) out.push({ accountId: a.id, from: l[i - 1]!.date, to: l[i]!.date, expectedCents: exp, actualCents: act, diffCents: act - exp })
+    }
+  }
+  return out
+}
+
+// ---------- Umbuchungen ----------
+export interface TransferSuggestion { outId: string; inId: string; cents: number; date: string; fromAccountId: string; toAccountId: string }
+function transferCandidates(doc: Doc, onlyAuto: boolean) {
+  const ownIban = new Map&lt;string, string&gt;(); for (const a of doc.accounts) if (a.iban) ownIban.set(a.iban.replace(/\s/g, &#x27;&#x27;).toUpperCase(), a.id)
+  const free = doc.transactions.filter((t) =&gt; !t.manual?.kind &amp;&amp; !t.transferPairId &amp;&amp; (t.kind === &#x27;expense&#x27; || t.kind === &#x27;income&#x27; || t.kind === &#x27;transfer&#x27;))
+  const ibanOf = (t: Tx) =&gt; (t.counterIban ? ownIban.get(t.counterIban.toUpperCase()) : undefined)
+  const outs = free.filter((t) =&gt; t.amountCents &lt; 0), ins = free.filter((t) =&gt; t.amountCents &gt; 0)
+  const byAbs = new Map&lt;number, Tx[]&gt;(); for (const t of ins) { const k = t.amountCents; if (!byAbs.has(k)) byAbs.set(k, []); byAbs.get(k)!.push(t) }
+  const pairs: TransferSuggestion[] = [], used = new Set&lt;string&gt;()
+  for (const o of outs) {
+    const cands = (byAbs.get(-o.amountCents) ?? []).filter((i) =&gt; i.accountId !== o.accountId &amp;&amp; !used.has(i.id) &amp;&amp; Math.abs(diffDays(i.date, o.date)) &lt;= 3)
+    if (!cands.length) continue
+    const evidence = (i: Tx) =&gt; ibanOf(o) === i.accountId || ibanOf(i) === o.accountId
+    const ev = cands.filter(evidence)
+    const pick = ev.length ? ev.sort((a, b) =&gt; Math.abs(diffDays(a.date, o.date)) - Math.abs(diffDays(b.date, o.date)))[0]! : (cands.length === 1 &amp;&amp; -o.amountCents &gt;= 500 ? cands[0]! : null)
+    if (!pick) continue
+    const sure = ev.length &gt; 0 || (-o.amountCents &gt;= 2000 &amp;&amp; Math.abs(diffDays(pick.date, o.date)) &lt;= 2)
+    if (onlyAuto &amp;&amp; !sure) continue
+    used.add(pick.id)
+    pairs.push({ outId: o.id, inId: pick.id, cents: -o.amountCents, date: o.date, fromAccountId: o.accountId, toAccountId: pick.accountId })
+  }
+  return { pairs, ownIban, free, ibanOf }
+}
+export function pairTransfer(doc: Doc, outId: string, inId: string) {
+  const o = doc.transactions.find((t) =&gt; t.id === outId), i = doc.transactions.find((t) =&gt; t.id === inId)
+  if (!o || !i) return
+  const pid = uid()
+  for (const t of [o, i]) { t.kind = &#x27;transfer&#x27;; t.transferPairId = pid; t.categoryId = null; t.incomeSourceId = null }
+  o.transferToAccountId = i.accountId; i.transferToAccountId = o.accountId
+}
+export function detectTransfers(doc: Doc): number {
+  const { pairs, free, ibanOf } = transferCandidates(doc, true)
+  for (const p of pairs) pairTransfer(doc, p.outId, p.inId)
+  let n = pairs.length
+  for (const t of free) { // einseitig: Gegen-IBAN gehört zu eigenem Konto
+    if (t.transferPairId) continue
+    const to = ibanOf(t)
+    if (to &amp;&amp; to !== t.accountId &amp;&amp; t.kind !== &#x27;transfer&#x27;) { t.kind = &#x27;transfer&#x27;; t.transferToAccountId = to; t.categoryId = null; t.incomeSourceId = null; n++ }
+    else if (to &amp;&amp; to !== t.accountId) t.transferToAccountId = to
+  }
+  return n
+}
+export const suggestTransfers = (doc: Doc): TransferSuggestion[] =&gt; {
+  const auto = new Set(transferCandidates(doc, true).pairs.map((p) =&gt; p.outId))
+  return transferCandidates(doc, false).pairs.filter((p) =&gt; !auto.has(p.outId))
+}
+export function unpair(doc: Doc, txId: string) {
+  const t = doc.transactions.find((x) =&gt; x.id === txId); if (!t) return
+  const pid = t.transferPairId
+  for (const x of doc.transactions) if (pid &amp;&amp; x.transferPairId === pid || x.id === txId) { x.transferPairId = null; x.transferToAccountId = null; x.kind = x.amountCents &lt; 0 ? &#x27;expense&#x27; : &#x27;income&#x27;; x.manual = { ...(x.manual ?? {}), kind: true } }
+}
+/** Geldflüsse zwischen eigenen Konten: from → to → Summe */
+export function transferFlows(doc: Doc, range?: { from: string; to: string }): { from: string; to: string; cents: number; date: string; txId: string }[] {
+  const out: any[] = [], seen = new Set&lt;string&gt;()
+  for (const t of doc.transactions) {
+    if (t.kind !== &#x27;transfer&#x27;) continue
+    if (range &amp;&amp; (t.date &lt; range.from || t.date &gt; range.to)) continue
+    if (t.transferPairId) { if (seen.has(t.transferPairId)) continue; seen.add(t.transferPairId); const o = t.amountCents &lt; 0 ? t : doc.transactions.find((x) =&gt; x.transferPairId === t.transferPairId &amp;&amp; x.amountCents &lt; 0); if (!o) continue; out.push({ from: o.accountId, to: o.transferToAccountId, cents: -o.amountCents, date: o.date, txId: o.id }) }
+    else if (t.transferToAccountId) out.push(t.amountCents &lt; 0 ? { from: t.accountId, to: t.transferToAccountId, cents: -t.amountCents, date: t.date, txId: t.id } : { from: t.transferToAccountId, to: t.accountId, cents: t.amountCents, date: t.date, txId: t.id })
+  }
+  return out
+}
+
+// ---------- Import ----------
+export function applyAuto(doc: Doc, t: Tx) {
+  if (t.manual?.category) return
+  const rule = classify(t, sortRules(doc.rules))
+  if (rule?.kind &amp;&amp; !t.manual?.kind) t.kind = rule.kind
+  if (isIncomeKind(t.kind)) {
+    t.incomeSourceId = rule?.incomeSourceId ?? t.incomeSourceId ?? (t.kind === &#x27;income&#x27; ? &#x27;inc_sonstiges&#x27; : t.kind === &#x27;bonus&#x27; ? &#x27;inc_praemie&#x27; : &#x27;inc_kapital&#x27;)
+  } else if (t.kind === &#x27;expense&#x27;) { if (rule?.categoryId) t.categoryId = rule.categoryId }
+}
+function existingIndex(doc: Doc, accountId: string) {
+  const existingKeys = new Set&lt;string&gt;(), fpCount = new Map&lt;string, number&gt;()
+  for (const t of doc.transactions) {
+    if (t.accountId !== accountId) continue
+    existingKeys.add(t.key)
+    if (!t.key.includes(&#x27;|x|&#x27;) &amp;&amp; !t.key.startsWith(&#x27;m|&#x27;)) { const fp = t.key.slice(0, t.key.lastIndexOf(&#x27;#&#x27;)); fpCount.set(fp, (fpCount.get(fp) ?? 0) + 1) }
+  }
+  return { existingKeys, fpCount }
+}
+export function previewImport(doc: Doc, accountId: string, rows: ParsedRow[]): { added: number; skipped: number } {
+  const { existingKeys, fpCount } = existingIndex(doc, accountId), r = planImport(existingKeys, fpCount, accountId, rows)
+  return { added: r.add.length, skipped: r.skipped }
+}
+export function commitImport(doc: Doc, accountId: string, rows: ParsedRow[], meta: { source: &#x27;csv&#x27; | &#x27;bank&#x27;; filename?: string; profile?: string }): { added: number; skipped: number; batchId: string } {
+  const acc = doc.accounts.find((a) =&gt; a.id === accountId)
+  const { existingKeys, fpCount } = existingIndex(doc, accountId)
+  const { add, skipped } = planImport(existingKeys, fpCount, accountId, rows)
+  const batchId = uid(), ids: string[] = []
+  for (const { row, key } of add) {
+    const kind: Kind = row.kind ?? (row.cents &lt; 0 ? &#x27;expense&#x27; : &#x27;income&#x27;)
+    const t: Tx = { id: uid(), accountId, date: row.date, ts: row.ts, amountCents: row.cents, feeCents: row.feeCents, taxCents: row.taxCents, currency: row.currency ?? acc?.currency ?? &#x27;EUR&#x27;, counterparty: row.counterparty, counterIban: row.counterIban, purpose: row.purpose, kind, sec: row.sec, extId: row.extId, key, source: meta.source, batchId, createdAt: new Date().toISOString() }
+    applyAuto(doc, t); doc.transactions.push(t); ids.push(t.id)
+    if (row.sec?.isin &amp;&amp; !doc.securities.find((s) =&gt; s.isin === row.sec!.isin)) doc.securities.push({ isin: row.sec.isin, name: row.sec.name ?? row.sec.isin, assetClass: row.sec.assetClass })
+  }
+  doc.imports.push({ id: batchId, at: new Date().toISOString(), source: meta.source, filename: meta.filename, accountId, added: add.length, skipped, txIds: ids, profile: meta.profile })
+  detectTransfers(doc)
+  doc.transactions.sort((a, b) =&gt; (a.date &lt; b.date ? 1 : a.date &gt; b.date ? -1 : (b.ts ?? &#x27;&#x27;) &lt; (a.ts ?? &#x27;&#x27;) ? -1 : 1))
+  audit(doc, &#x27;import&#x27;, { batchId, added: add.length, skipped, source: meta.source })
+  return { added: add.length, skipped, batchId }
+}
+export function undoImport(doc: Doc, batchId: string): number {
+  const b = doc.imports.find((x) =&gt; x.id === batchId); if (!b) return 0
+  const ids = new Set(b.txIds), before = doc.transactions.length
+  doc.transactions = doc.transactions.filter((t) =&gt; !ids.has(t.id))
+  for (const t of doc.transactions) if (t.transferPairId &amp;&amp; !doc.transactions.some((x) =&gt; x.id !== t.id &amp;&amp; x.transferPairId === t.transferPairId)) { t.transferPairId = null; if (!t.transferToAccountId) t.kind = t.amountCents &lt; 0 ? &#x27;expense&#x27; : &#x27;income&#x27; }
+  doc.imports = doc.imports.filter((x) =&gt; x.id !== batchId)
+  audit(doc, &#x27;import.undo&#x27;, { batchId })
+  return before - doc.transactions.length
+}
+export function addManualTx(doc: Doc, p: { accountId: string; date: string; cents: number; counterparty: string; purpose?: string; kind?: Kind; categoryId?: string | null; incomeSourceId?: string | null; note?: string }): Tx {
+  const acc = doc.accounts.find((a) =&gt; a.id === p.accountId)
+  const id = uid()
+  const t: Tx = { id, accountId: p.accountId, date: p.date, amountCents: p.cents, currency: acc?.currency ?? &#x27;EUR&#x27;, counterparty: p.counterparty, purpose: p.purpose ?? &#x27;&#x27;, kind: p.kind ?? (p.cents &lt; 0 ? &#x27;expense&#x27; : &#x27;income&#x27;), categoryId: p.categoryId ?? null, incomeSourceId: p.incomeSourceId ?? null, key: `m|${id}`, source: &#x27;manual&#x27;, note: p.note, manual: p.categoryId || p.kind ? { category: !!p.categoryId, kind: !!p.kind } : undefined, createdAt: new Date().toISOString() }
+  if (!t.categoryId) applyAuto(doc, t)
+  doc.transactions.push(t); doc.transactions.sort((a, b) =&gt; (a.date &lt; b.date ? 1 : -1))
+  audit(doc, &#x27;tx.add&#x27;, { id }); detectTransfers(doc)
+  return t
+}
+/** Lernen: Händler → Kategorie als Regel anlegen und auf alle nicht manuell gesetzten Buchungen anwenden */
+export function learnRule(doc: Doc, txId: string, categoryId: string): number {
+  const t = doc.transactions.find((x) =&gt; x.id === txId); if (!t) return 0
+  const value = normMerchant(t.counterparty, t.purpose); if (value.length &lt; 3) return 0
+  doc.rules = doc.rules.filter((r) =&gt; !(r.learned &amp;&amp; r.field === &#x27;counterparty&#x27; &amp;&amp; r.value === value))
+  doc.rules.push({ id: uid(), field: &#x27;counterparty&#x27;, op: &#x27;contains&#x27;, value, categoryId, priority: 100, learned: true })
+  let n = 0
+  for (const x of doc.transactions) if (x.kind === &#x27;expense&#x27; &amp;&amp; !x.manual?.category &amp;&amp; norm(x.counterparty).includes(value) &amp;&amp; x.categoryId !== categoryId) { x.categoryId = categoryId; n++ }
+  return n
+}
+export function reapplyRules(doc: Doc, onlyEmpty = true): number {
+  let n = 0; const sorted = sortRules(doc.rules)
+  for (const t of doc.transactions) {
+    if (t.manual?.category || (t.kind !== &#x27;expense&#x27; &amp;&amp; !isIncomeKind(t.kind))) continue
+    const r = classify(t, sorted); if (!r) continue
+    if (t.kind === &#x27;expense&#x27; &amp;&amp; r.categoryId &amp;&amp; (!onlyEmpty || !t.categoryId) &amp;&amp; t.categoryId !== r.categoryId) { t.categoryId = r.categoryId; n++ }
+    if (isIncomeKind(t.kind) &amp;&amp; r.incomeSourceId &amp;&amp; t.incomeSourceId !== r.incomeSourceId &amp;&amp; !onlyEmpty) { t.incomeSourceId = r.incomeSourceId; n++ }
+  }
+  return n
+}
+export const planFor = (doc: Doc, key: string): Plan | null =&gt; {
+  const list = doc.plans.filter((p) =&gt; p.validFrom &lt;= monthStart(key)).sort((a, b) =&gt; (a.validFrom &lt; b.validFrom ? 1 : -1))
+  return list[0] ?? null
+}
+export const childrenOf = (doc: Doc, id: string): string[] =&gt; { const out = [id]; for (const c of doc.categories) if (c.parentId === id) out.push(...childrenOf(doc, c.id)); return out }
+export const topCategoryOf = (doc: Doc, id: string | null | undefined): string =&gt; {
+  if (!id) return &#x27;c_none&#x27;
+  let c = doc.categories.find((x) =&gt; x.id === id), guard = 0
+  while (c?.parentId &amp;&amp; guard++ &lt; 5) c = doc.categories.find((x) =&gt; x.id === c!.parentId)
+  return c?.id ?? &#x27;c_none&#x27;
+}
+export const accountName = (doc: Doc, id: string | null | undefined) =&gt; doc.accounts.find((a) =&gt; a.id === id)?.name ?? &#x27;—&#x27;
+export { fingerprint, addDays, monthKey }
+</code></pre></body></html>

@@ -1,0 +1,1 @@
+var e=require("electron");e.contextBridge.exposeInMainWorld("atlas",{call:(n,a)=>e.ipcRenderer.invoke("atlas:call",n,a),on:n=>{let a=(o,t)=>n(t);return e.ipcRenderer.on("atlas:evt",a),()=>e.ipcRenderer.removeListener("atlas:evt",a)}});

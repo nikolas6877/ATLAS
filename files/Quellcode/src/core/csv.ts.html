@@ -1,0 +1,74 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/csv.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/csv.ts</p><h1>Quellcode/src/core/csv.ts</h1><p>3562 Bytes, SHA-256 57755da3864f185fa4770bf4fc68714f41a03df83a6bd0022d33fe15a3b0e82f</p><p><a href="../../../../raw/Quellcode/src/core/csv.ts.txt">Rohtext</a></p><pre><code>// Robuster CSV-Parser (Trennzeichen-Erkennung, Anführungszeichen, BOM) und Zahlen-/Datumsparser für deutsche Bankformate
+export function detectDelimiter(text: string): string {
+  const lines = text.split(/\r?\n/).filter((l) =&gt; l.trim()).slice(0, 12)
+  let best = &#x27;;&#x27;, bestScore = -1
+  for (const d of [&#x27;;&#x27;, &#x27;,&#x27;, &#x27;\t&#x27;, &#x27;|&#x27;]) {
+    const counts = lines.map((l) =&gt; splitLine(l, d).length)
+    const mode = counts.sort((a, b) =&gt; a - b)[Math.floor(counts.length / 2)] ?? 0
+    const score = mode &gt; 1 ? mode * 10 + counts.filter((c) =&gt; c === mode).length : 0
+    if (score &gt; bestScore) { bestScore = score; best = d }
+  }
+  return best
+}
+function splitLine(line: string, d: string): string[] {
+  const out: string[] = []; let cur = &#x27;&#x27;, q = false
+  for (let i = 0; i &lt; line.length; i++) {
+    const c = line[i]!
+    if (q) { if (c === &#x27;&quot;&#x27;) { if (line[i + 1] === &#x27;&quot;&#x27;) { cur += &#x27;&quot;&#x27;; i++ } else q = false } else cur += c }
+    else if (c === &#x27;&quot;&#x27;) q = true
+    else if (c === d) { out.push(cur); cur = &#x27;&#x27; }
+    else cur += c
+  }
+  out.push(cur); return out
+}
+export function parseCsv(text: string, delimiter?: string): { rows: string[][]; delimiter: string } {
+  const t = text.replace(/^\uFEFF/, &#x27;&#x27;)
+  const d = delimiter ?? detectDelimiter(t)
+  const rows: string[][] = []
+  let cur = &#x27;&#x27;, row: string[] = [], q = false
+  for (let i = 0; i &lt; t.length; i++) {
+    const c = t[i]!
+    if (q) { if (c === &#x27;&quot;&#x27;) { if (t[i + 1] === &#x27;&quot;&#x27;) { cur += &#x27;&quot;&#x27;; i++ } else q = false } else cur += c }
+    else if (c === &#x27;&quot;&#x27;) q = true
+    else if (c === d) { row.push(cur); cur = &#x27;&#x27; }
+    else if (c === &#x27;\n&#x27; || c === &#x27;\r&#x27;) { if (c === &#x27;\r&#x27; &amp;&amp; t[i + 1] === &#x27;\n&#x27;) i++; row.push(cur); cur = &#x27;&#x27;; if (row.some((x) =&gt; x.trim() !== &#x27;&#x27;)) rows.push(row); row = [] }
+    else cur += c
+  }
+  row.push(cur); if (row.some((x) =&gt; x.trim() !== &#x27;&#x27;)) rows.push(row)
+  return { rows, delimiter: d }
+}
+/** &quot;1.234,56&quot;, &quot;-12,30&quot;, &quot;12.30&quot;, &quot;(5,00)&quot;, &quot;5,00-&quot;, &quot;+1 200,00 €&quot; → Cent (null bei Fehler) */
+export function parseAmountCents(raw: string | undefined): number | null {
+  if (raw == null) return null
+  let s = String(raw).trim().replace(/[€$£\s\u00a0]|EUR|USD/gi, &#x27;&#x27;)
+  if (!s) return null
+  let neg = false
+  if (/^\(.*\)$/.test(s)) { neg = true; s = s.slice(1, -1) }
+  if (s.endsWith(&#x27;-&#x27;)) { neg = true; s = s.slice(0, -1) }
+  if (s.startsWith(&#x27;-&#x27;)) { neg = true; s = s.slice(1) }
+  if (s.startsWith(&#x27;+&#x27;)) s = s.slice(1)
+  const lastC = s.lastIndexOf(&#x27;,&#x27;), lastD = s.lastIndexOf(&#x27;.&#x27;)
+  if (lastC &gt;= 0 &amp;&amp; lastD &gt;= 0) { if (lastC &gt; lastD) s = s.replace(/\./g, &#x27;&#x27;).replace(&#x27;,&#x27;, &#x27;.&#x27;); else s = s.replace(/,/g, &#x27;&#x27;) }
+  else if (lastC &gt;= 0) { s = s.replace(&#x27;,&#x27;, &#x27;.&#x27;) }
+  else if (lastD &gt;= 0 &amp;&amp; /^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, &#x27;&#x27;)
+  if (!/^\d*\.?\d+$/.test(s) &amp;&amp; !/^\d+\.$/.test(s)) return null
+  const v = Math.round(parseFloat(s) * 100 + 1e-9)
+  return neg ? -v : v
+}
+/** TT.MM.JJJJ | TT.MM.JJ | JJJJ-MM-TT[...] | TT/MM/JJJJ → ISO */
+export function parseDateISO(raw: string | undefined): string | null {
+  if (!raw) return null
+  const s = raw.trim()
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s)
+  if (m) return ok(+m[1]!, +m[2]!, +m[3]!)
+  m = /^(\d{1,2})[./](\d{1,2})[./](\d{4})/.exec(s)
+  if (m) return ok(+m[3]!, +m[2]!, +m[1]!)
+  m = /^(\d{1,2})[./](\d{1,2})[./](\d{2})\b/.exec(s)
+  if (m) return ok(2000 + +m[3]!, +m[2]!, +m[1]!)
+  return null
+}
+function ok(y: number, mo: number, d: number): string | null {
+  if (mo &lt; 1 || mo &gt; 12 || d &lt; 1 || d &gt; 31 || y &lt; 1990 || y &gt; 2100) return null
+  return `${y}-${String(mo).padStart(2, &#x27;0&#x27;)}-${String(d).padStart(2, &#x27;0&#x27;)}`
+}
+</code></pre></body></html>

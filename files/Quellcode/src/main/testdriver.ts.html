@@ -1,0 +1,21 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/main/testdriver.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/main/testdriver.ts</p><h1>Quellcode/src/main/testdriver.ts</h1><p>2084 Bytes, SHA-256 4d8daa3465bb44dae62bf13b1923f6bc2c700fb8dcba22fa143e34c406bd7334</p><p><a href="../../../../raw/Quellcode/src/main/testdriver.ts.txt">Rohtext</a></p><pre><code>// Nur für automatisierte Tests: meldet das Demo-Profil an und macht Screenshots aller Seiten.
+import * as fs from &#x27;node:fs&#x27;
+import * as path from &#x27;node:path&#x27;
+import type { BrowserWindow } from &#x27;electron&#x27;
+export async function run(win: BrowserWindow, api: any) {
+  const out = process.env.ATLAS_SHOT_DIR || &#x27;/tmp/shots&#x27;; fs.mkdirSync(out, { recursive: true })
+  win.webContents.on(&#x27;console-message&#x27;, (...a: any[]) =&gt; { const d = a[0]?.message !== undefined ? a[0] : { level: a[1], message: a[2], sourceId: a[4], lineNumber: a[3] }; if (d.level === &#x27;error&#x27; || d.level === 3 || d.level === &#x27;warning&#x27; || d.level === 2) console.log(&#x27;CONSOLE&#x27;, d.level, String(d.message).slice(0, 400), String(d.sourceId ?? &#x27;&#x27;).split(&#x27;/&#x27;).pop() + &#x27;:&#x27; + d.lineNumber) })
+  win.webContents.on(&#x27;render-process-gone&#x27;, (_e, d) =&gt; console.log(&#x27;RENDER GONE&#x27;, JSON.stringify(d)))
+  const sleep = (ms: number) =&gt; new Promise((r) =&gt; setTimeout(r, ms))
+  const shot = async (name: string) =&gt; { const img = await win.webContents.capturePage(); fs.writeFileSync(path.join(out, name + &#x27;.png&#x27;), img.toPNG()) }
+  const js = (code: string) =&gt; win.webContents.executeJavaScript(code)
+  await new Promise&lt;void&gt;((r) =&gt; win.webContents.once(&#x27;did-finish-load&#x27;, () =&gt; r())); await sleep(1200); await shot(&#x27;00-login&#x27;)
+  await js(`window.__demoLogin &amp;&amp; window.__demoLogin()`); await sleep(2500)
+  const pages = (process.env.ATLAS_PAGES || &#x27;cockpit,transactions,accounts,household,analysis,portfolio,future,reports,ask,sync,settings&#x27;).split(&#x27;,&#x27;)
+  for (const p of pages) { await js(`window.__nav &amp;&amp; window.__nav(${JSON.stringify(p)})`); await sleep(1800); await shot(&#x27;p-&#x27; + p) }
+  if (process.env.ATLAS_EXTRA) { for (const code of process.env.ATLAS_EXTRA.split(&#x27;||&#x27;)) { await js(code); await sleep(1500); await shot(&#x27;x-&#x27; + Math.abs([...code].reduce((a, c) =&gt; a * 31 + c.charCodeAt(0) | 0, 7)).toString(36)) } }
+  if (process.env.ATLAS_HOLD) await sleep(+process.env.ATLAS_HOLD * 1000)
+  const mem = await api.call(&#x27;diag.info&#x27;); console.log(&#x27;DIAG&#x27;, JSON.stringify({ mem: mem.data?.memoryMB, tx: mem.data?.tx }))
+  process.exit(0)
+}
+</code></pre></body></html>

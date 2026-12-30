@@ -1,0 +1,22 @@
+@echo off
+setlocal
+title ATLAS deinstallieren
+echo.
+echo  ATLAS-Programm wird entfernt. Deine Daten (%APPDATA%\ATLAS) bleiben standardmaessig erhalten.
+echo.
+taskkill /im ATLAS.exe /f >nul 2>nul
+timeout /t 1 /nobreak >nul
+rmdir /s /q "%LOCALAPPDATA%\Programs\ATLAS" 2>nul
+del "%USERPROFILE%\Desktop\ATLAS.lnk" 2>nul
+del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\ATLAS.lnk" 2>nul
+echo  Programm entfernt.
+echo.
+choice /c JN /n /m " Auch ALLE Daten, Sicherungen und Profile loeschen? (J = ja, N = nein, behalten) "
+if errorlevel 2 goto keep
+rmdir /s /q "%APPDATA%\ATLAS" 2>nul
+echo  Daten geloescht.
+goto end
+:keep
+echo  Daten bleiben erhalten.
+:end
+pause

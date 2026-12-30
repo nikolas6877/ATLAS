@@ -1,0 +1,20 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/tests/future.test.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../index.html">Start</a> / Quellcode/tests/future.test.ts</p><h1>Quellcode/tests/future.test.ts</h1><p>1420 Bytes, SHA-256 9f80f7bb3dd91907298021b9e0b770048280b9935fc3be2939d32aeede07bb02</p><p><a href="../../../raw/Quellcode/tests/future.test.ts.txt">Rohtext</a></p><pre><code>import { test } from &#x27;node:test&#x27;
+import assert from &#x27;node:assert/strict&#x27;
+import { compoundReport, projectLiquidity, affordability } from &#x27;../src/core/future.ts&#x27;
+import { futureValue } from &#x27;../src/core/finmath.ts&#x27;
+import { buildDemo } from &#x27;../src/core/demo.ts&#x27;
+test(&#x27;Zinseszins-Rechner = Formel; Rückwärtsrechnung konsistent&#x27;, () =&gt; {
+  const r = compoundReport({ pv: 10000, pmt: 300, rPa: 0.07, sigmaPa: 0.15, years: 10, timing: &#x27;end&#x27;, target: 60000, paths: 2000 })
+  assert.ok(Math.abs(r.fv - futureValue({ pv: 10000, pmt: 300, rPa: 0.07, months: 120 })) &lt; 1e-6)
+  assert.ok(Math.abs(futureValue({ pv: 10000, pmt: r.requiredPmt, rPa: 0.07, months: 120 }) - 60000) &lt; 1e-4)
+  assert.ok(r.series.p50.length === r.series.labels.length &amp;&amp; r.probTargetAtEnd &gt; 0)
+  const t = compoundReport({ pv: 0, pmt: 100, rPa: 0.05, sigmaPa: 0.1, years: 5, timing: &#x27;begin&#x27;, terPa: 0.002, inflPa: 0.02, paths: 500 })
+  assert.ok(t.fvReal &lt; t.fv &amp;&amp; t.rNet === 0.048)
+})
+test(&#x27;Liquiditätszeitstrahl und Leistbarkeit mit Demodaten&#x27;, () =&gt; {
+  const doc = buildDemo(); const p = projectLiquidity(doc, { months: 18 })
+  assert.equal(p.points.length, 18); assert.ok(p.points.some((x) =&gt; x.events.includes(&#x27;Urlaub&#x27;)))
+  const a = affordability(doc, { amountCents: 100000000, date: &#x27;2027-01-01&#x27; }); assert.equal(a.verdict, &#x27;red&#x27;)
+  const b = affordability(doc, { amountCents: 1000, date: &#x27;2027-01-01&#x27; }); assert.notEqual(b.verdict, &#x27;red&#x27;)
+})
+</code></pre></body></html>

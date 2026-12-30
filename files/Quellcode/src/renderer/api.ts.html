@@ -1,0 +1,19 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/renderer/api.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/renderer/api.ts</p><h1>Quellcode/src/renderer/api.ts</h1><p>2389 Bytes, SHA-256 086f39cc83568f0b5b9e798ca52de02413d0e80038080d4fa3a989d75e7c1ec7</p><p><a href="../../../../raw/Quellcode/src/renderer/api.ts.txt">Rohtext</a></p><pre><code>export interface ApiError extends Error { code: string; hint: string }
+declare global { interface Window { atlas: { call(m: string, a?: any): Promise&lt;any&gt;; on(cb: (p: any) =&gt; void): () =&gt; void }; __nav?: (p: string) =&gt; void; __demoLogin?: () =&gt; void } }
+export async function call&lt;T = any&gt;(method: string, args?: any): Promise&lt;T&gt; {
+  const r = await window.atlas.call(method, args)
+  if (!r.ok) { const e = new Error(r.message) as ApiError; e.code = r.code; e.hint = r.hint; throw e }
+  return r.data as T
+}
+export const onEvent = (cb: (p: any) =&gt; void) =&gt; window.atlas.on(cb)
+export const eur = (cents: number | null | undefined, opts: { sign?: boolean; dec?: number } = {}) =&gt; cents == null ? &#x27;–&#x27; : (opts.sign &amp;&amp; cents &gt; 0 ? &#x27;+&#x27; : &#x27;&#x27;) + (cents / 100).toLocaleString(&#x27;de-DE&#x27;, { style: &#x27;currency&#x27;, currency: &#x27;EUR&#x27;, minimumFractionDigits: opts.dec ?? 2, maximumFractionDigits: opts.dec ?? 2 })
+export const eurE = (e: number | null | undefined, dec = 2) =&gt; e == null ? &#x27;–&#x27; : e.toLocaleString(&#x27;de-DE&#x27;, { style: &#x27;currency&#x27;, currency: &#x27;EUR&#x27;, minimumFractionDigits: dec, maximumFractionDigits: dec })
+export const pct = (x: number | null | undefined, d = 1) =&gt; x == null ? &#x27;–&#x27; : (x * 100).toLocaleString(&#x27;de-DE&#x27;, { minimumFractionDigits: d, maximumFractionDigits: d }) + &#x27; %&#x27;
+export const fmtDate = (s: string) =&gt; s ? `${s.slice(8, 10)}.${s.slice(5, 7)}.${s.slice(0, 4)}` : &#x27;&#x27;
+export const num = (x: number, d = 2) =&gt; x.toLocaleString(&#x27;de-DE&#x27;, { maximumFractionDigits: d })
+export const parseNum = (s: string) =&gt; { const v = parseFloat(String(s).replace(/\./g, &#x27;&#x27;).replace(&#x27;,&#x27;, &#x27;.&#x27;)); return isFinite(v) ? v : NaN }
+export const ROLES: Record&lt;string, string&gt; = { distribution: &#x27;Verteilung (Einnahmen)&#x27;, consumption: &#x27;Konsum&#x27;, investment: &#x27;Investition&#x27;, reserve: &#x27;Reserve&#x27;, cash: &#x27;Bargeld&#x27;, other: &#x27;Sonstiges&#x27; }
+export const TYPES: Record&lt;string, string&gt; = { checking: &#x27;Girokonto&#x27;, savings: &#x27;Tagesgeld / Sparen&#x27;, broker: &#x27;Depot / Broker&#x27;, cash: &#x27;Bargeld&#x27;, credit: &#x27;Kreditkarte&#x27;, other: &#x27;Sonstiges&#x27; }
+export const KINDS: Record&lt;string, string&gt; = { income: &#x27;Einnahme&#x27;, expense: &#x27;Ausgabe&#x27;, transfer: &#x27;Umbuchung&#x27;, trade: &#x27;Handel&#x27;, dividend: &#x27;Dividende&#x27;, interest: &#x27;Zinsen&#x27;, bonus: &#x27;Prämie&#x27;, tax: &#x27;Steuer&#x27;, fee: &#x27;Gebühr&#x27; }
+export const todayISO = () =&gt; { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, &#x27;0&#x27;)}-${String(d.getDate()).padStart(2, &#x27;0&#x27;)}` }
+</code></pre></body></html>

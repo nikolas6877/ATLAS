@@ -1,0 +1,6 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/main/preload.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/main/preload.ts</p><h1>Quellcode/src/main/preload.ts</h1><p>350 Bytes, SHA-256 213829bb512165b7e267ee853d84dead674f52db10c0f7df54e378960fb83d8d</p><p><a href="../../../../raw/Quellcode/src/main/preload.ts.txt">Rohtext</a></p><pre><code>import { contextBridge, ipcRenderer } from &#x27;electron&#x27;
+contextBridge.exposeInMainWorld(&#x27;atlas&#x27;, {
+  call: (method: string, args?: any) =&gt; ipcRenderer.invoke(&#x27;atlas:call&#x27;, method, args),
+  on: (cb: (p: any) =&gt; void) =&gt; { const f = (_e: any, p: any) =&gt; cb(p); ipcRenderer.on(&#x27;atlas:evt&#x27;, f); return () =&gt; ipcRenderer.removeListener(&#x27;atlas:evt&#x27;, f) }
+})
+</code></pre></body></html>

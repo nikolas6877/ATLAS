@@ -1,0 +1,72 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/categorize.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/categorize.ts</p><h1>Quellcode/src/core/categorize.ts</h1><p>5918 Bytes, SHA-256 6c21d593eb8bf04c9015333ede1a98d745baa40f5ef9aa66ba0958f6ed2af658</p><p><a href="../../../../raw/Quellcode/src/core/categorize.ts.txt">Rohtext</a></p><pre><code>import type { Category, IncomeSource, Rule, Tx } from &#x27;../shared/types&#x27;
+
+// [id, Name, Eltern]
+const CATS: [string, string, string?][] = [
+  [&#x27;c_wohnen&#x27;, &#x27;Wohnen&#x27;], [&#x27;c_miete&#x27;, &#x27;Miete &amp; Nebenkosten&#x27;, &#x27;c_wohnen&#x27;], [&#x27;c_strom&#x27;, &#x27;Strom, Gas, Internet&#x27;, &#x27;c_wohnen&#x27;],
+  [&#x27;c_lebensmittel&#x27;, &#x27;Lebensmittel&#x27;], [&#x27;c_supermarkt&#x27;, &#x27;Supermarkt&#x27;, &#x27;c_lebensmittel&#x27;], [&#x27;c_drogerie&#x27;, &#x27;Drogerie&#x27;, &#x27;c_lebensmittel&#x27;],
+  [&#x27;c_essen&#x27;, &#x27;Essen &amp; Trinken&#x27;], [&#x27;c_mittag&#x27;, &#x27;Mittagessen&#x27;, &#x27;c_essen&#x27;], [&#x27;c_restaurant&#x27;, &#x27;Restaurant &amp; Lieferdienst&#x27;, &#x27;c_essen&#x27;], [&#x27;c_cafe&#x27;, &#x27;Café &amp; Snacks&#x27;, &#x27;c_essen&#x27;],
+  [&#x27;c_mobilitaet&#x27;, &#x27;Mobilität&#x27;], [&#x27;c_oepnv&#x27;, &#x27;Bahn &amp; ÖPNV&#x27;, &#x27;c_mobilitaet&#x27;], [&#x27;c_auto&#x27;, &#x27;Auto &amp; Tanken&#x27;, &#x27;c_mobilitaet&#x27;],
+  [&#x27;c_freizeit&#x27;, &#x27;Freizeit&#x27;], [&#x27;c_gaming&#x27;, &#x27;Gaming&#x27;, &#x27;c_freizeit&#x27;], [&#x27;c_kultur&#x27;, &#x27;Kino, Events, Sport&#x27;, &#x27;c_freizeit&#x27;],
+  [&#x27;c_shopping&#x27;, &#x27;Shopping&#x27;], [&#x27;c_kleidung&#x27;, &#x27;Kleidung&#x27;, &#x27;c_shopping&#x27;], [&#x27;c_online&#x27;, &#x27;Online-Handel &amp; Technik&#x27;, &#x27;c_shopping&#x27;],
+  [&#x27;c_abos&#x27;, &#x27;Abos &amp; Verträge&#x27;], [&#x27;c_streaming&#x27;, &#x27;Streaming &amp; Software&#x27;, &#x27;c_abos&#x27;], [&#x27;c_handy&#x27;, &#x27;Handy&#x27;, &#x27;c_abos&#x27;],
+  [&#x27;c_gesundheit&#x27;, &#x27;Gesundheit&#x27;], [&#x27;c_bildung&#x27;, &#x27;Bildung&#x27;], [&#x27;c_reisen&#x27;, &#x27;Reisen &amp; Urlaub&#x27;], [&#x27;c_geschenke&#x27;, &#x27;Geschenke &amp; Spenden&#x27;],
+  [&#x27;c_versicherung&#x27;, &#x27;Versicherungen&#x27;], [&#x27;c_gebuehren&#x27;, &#x27;Steuern &amp; Gebühren&#x27;], [&#x27;c_sonstiges&#x27;, &#x27;Sonstiges&#x27;]
+]
+export const DEFAULT_CATEGORIES: Category[] = CATS.map(([id, name, parentId]) =&gt; ({ id, name, parentId: parentId ?? null }))
+export const DEFAULT_INCOME_SOURCES: IncomeSource[] = [
+  { id: &#x27;inc_lohn&#x27;, name: &#x27;Lohn / Gehalt&#x27;, countsForBase: true },
+  { id: &#x27;inc_taschengeld&#x27;, name: &#x27;Taschengeld&#x27;, countsForBase: true },
+  { id: &#x27;inc_sonstiges&#x27;, name: &#x27;Sonstige Einnahmen&#x27;, countsForBase: true },
+  { id: &#x27;inc_kapital&#x27;, name: &#x27;Kapitalerträge&#x27;, countsForBase: false },
+  { id: &#x27;inc_praemie&#x27;, name: &#x27;Prämien &amp; Boni&#x27;, countsForBase: false }
+]
+const R: [string, string][] = [
+  [&#x27;c_supermarkt&#x27;, &#x27;rewe,edeka,aldi,lidl,penny,netto,kaufland,norma,tegut,famila,marktkauf,denn s biomarkt,biocompany,real,globus&#x27;],
+  [&#x27;c_drogerie&#x27;, &#x27;dm drogerie,dm-drogerie,rossmann,mueller,müller drogerie,apotheke&#x27;],
+  [&#x27;c_restaurant&#x27;, &#x27;lieferando,wolt,uber eats,restaurant,mcdonald,burger king,kfc,subway,pizza,domino,vapiano,imbiss,döner,doener,sushi&#x27;],
+  [&#x27;c_cafe&#x27;, &#x27;starbucks,backerei,bäckerei,baeckerei,bakery,coffee,café,cafe,kiosk,eis &#x27;],
+  [&#x27;c_oepnv&#x27;, &#x27;deutsche bahn,db vertrieb,db fernverkehr,bvg,mvv,hvv,rmv,vrr,flixbus,deutschlandticket,db regio,ovag&#x27;],
+  [&#x27;c_auto&#x27;, &#x27;shell,aral,esso,jet tankstelle,total,tankstelle,adac,parkhaus,parken,tuev,tüv&#x27;],
+  [&#x27;c_streaming&#x27;, &#x27;netflix,spotify,disney,amazon prime,prime video,youtube,apple.com/bill,apple services,icloud,microsoft,adobe,dropbox,openai,anthropic,google one,patreon,audible,dazn&#x27;],
+  [&#x27;c_handy&#x27;, &#x27;telekom,vodafone,o2,telefonica,1&amp;1,congstar,aldi talk,otelo,freenet,mobilcom,lebara&#x27;],
+  [&#x27;c_gaming&#x27;, &#x27;steam,playstation,nintendo,xbox,epic games,riot games,blizzard,ubisoft&#x27;],
+  [&#x27;c_kultur&#x27;, &#x27;kino,cinemaxx,cineplex,ticketmaster,eventim,fitnessstudio,mcfit,fitx,urban sports,sportscheck,theater,konzert&#x27;],
+  [&#x27;c_kleidung&#x27;, &#x27;zalando,h&amp;m,h &amp; m,zara,c&amp;a,primark,about you,bershka,pull&amp;bear,nike,adidas,decathlon,snipes,foot locker&#x27;],
+  [&#x27;c_online&#x27;, &#x27;amazon,ebay,otto,mediamarkt,media markt,saturn,notebooksbilliger,cyberport,alternate,temu,aliexpress,shein&#x27;],
+  [&#x27;c_miete&#x27;, &#x27;miete,hausverwaltung,wohnungsbau,nebenkosten,vonovia&#x27;],
+  [&#x27;c_strom&#x27;, &#x27;stadtwerke,vattenfall,eon,e.on,enbw,rwe,strom,gas,telekom internet,vodafone kabel&#x27;],
+  [&#x27;c_versicherung&#x27;, &#x27;versicherung,allianz,huk,devk,axa,ergo,krankenkasse,techniker,aok,barmer,dak,ideal&#x27;],
+  [&#x27;c_gesundheit&#x27;, &#x27;arzt,zahnarzt,klinik,physio,optiker,fielmann,apollo optik&#x27;],
+  [&#x27;c_reisen&#x27;, &#x27;booking.com,airbnb,lufthansa,ryanair,easyjet,eurowings,hotel,hostel,expedia,tui,check24 reise&#x27;],
+  [&#x27;c_bildung&#x27;, &#x27;uni,universität,hochschule,udemy,coursera,buchhandlung,thalia,schulbuch&#x27;],
+  [&#x27;c_geschenke&#x27;, &#x27;spende,unicef,betterplace,rotes kreuz&#x27;],
+  [&#x27;c_gebuehren&#x27;, &#x27;kontoführung,gebühr,entgelt,zinsen,dispo,steuer,finanzamt&#x27;]
+]
+export const DEFAULT_RULES: Rule[] = R.flatMap(([categoryId, words], gi) =&gt; words.split(&#x27;,&#x27;).map((w, i) =&gt; ({ id: `r_def_${gi}_${i}`, field: &#x27;any&#x27; as const, op: &#x27;contains&#x27; as const, value: w.trim(), categoryId, priority: 10 })))
+
+export const norm = (s: string) =&gt; (s ?? &#x27;&#x27;).toLowerCase().replace(/[^a-z0-9äöüß&amp; ]+/g, &#x27; &#x27;).replace(/\s+/g, &#x27; &#x27;).trim()
+/** Händlername normalisieren: &quot;REWE Markt 4711 Berlin&quot; → &quot;rewe markt&quot; (Ziffern und Ortsrauschen entfernen) */
+export function normMerchant(counterparty: string, purpose = &#x27;&#x27;): string {
+  let s = norm(counterparty || purpose.split(/\s{2,}|,|\//)[0] || &#x27;&#x27;)
+  s = s.replace(/\b\d+\b/g, &#x27;&#x27;).replace(/\b(gmbh|ag|kg|ohne|sagt|danke|vielen dank|sepa|lastschrift|kartenzahlung|visa|mastercard|card|payment|online|e\.k|ug|co)\b/g, &#x27;&#x27;).replace(/\s+/g, &#x27; &#x27;).trim()
+  return s.split(&#x27; &#x27;).slice(0, 3).join(&#x27; &#x27;)
+}
+export function matchRule(r: Rule, t: Pick&lt;Tx, &#x27;counterparty&#x27; | &#x27;purpose&#x27; | &#x27;amountCents&#x27; | &#x27;accountId&#x27;&gt;): boolean {
+  if (r.accountId &amp;&amp; r.accountId !== t.accountId) return false
+  const abs = Math.abs(t.amountCents)
+  if (r.minCents != null &amp;&amp; abs &lt; r.minCents) return false
+  if (r.maxCents != null &amp;&amp; abs &gt; r.maxCents) return false
+  const text = r.field === &#x27;counterparty&#x27; ? t.counterparty : r.field === &#x27;purpose&#x27; ? t.purpose : `${t.counterparty} ${t.purpose}`
+  const hay = text.toLowerCase(), v = r.value.toLowerCase()
+  if (r.op === &#x27;equals&#x27;) return hay.trim() === v
+  if (r.op === &#x27;regex&#x27;) { try { return new RegExp(r.value, &#x27;i&#x27;).test(text) } catch { return false } }
+  return hay.includes(v)
+}
+export function sortRules(rules: Rule[]): Rule[] {
+  return [...rules].sort((a, b) =&gt; b.priority - a.priority || b.value.length - a.value.length)
+}
+export function classify(t: Pick&lt;Tx, &#x27;counterparty&#x27; | &#x27;purpose&#x27; | &#x27;amountCents&#x27; | &#x27;accountId&#x27;&gt;, sorted: Rule[]): Rule | null {
+  for (const r of sorted) if (matchRule(r, t)) return r
+  return null
+}
+</code></pre></body></html>

@@ -1,0 +1,73 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/tests/core.test.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../index.html">Start</a> / Quellcode/tests/core.test.ts</p><h1>Quellcode/tests/core.test.ts</h1><p>8256 Bytes, SHA-256 acd6e26e772ed7522ad263a592862033b53ef8a2e27ee7394b2b9905550e0771</p><p><a href="../../../raw/Quellcode/tests/core.test.ts.txt">Rohtext</a></p><pre><code>import { test } from &#x27;node:test&#x27;
+import assert from &#x27;node:assert/strict&#x27;
+import { parseAmountCents, parseDateISO, parseCsv } from &#x27;../src/core/csv.ts&#x27;
+import { analyzeCsv, mapRows, parseTradeRepublic } from &#x27;../src/core/importers.ts&#x27;
+import { commitImport, newDoc, uid, undoImport, makeBalanceFn, net } from &#x27;../src/core/finance.ts&#x27;
+import { buildDemo } from &#x27;../src/core/demo.ts&#x27;
+import { overview, limitsReport, forecastPeriod, recurring, insights, categoryBreakdown, sankey, netWorthSeries, weekdayMatrix } from &#x27;../src/core/analytics.ts&#x27;
+import { holdings, performance, ledger } from &#x27;../src/core/portfolio.ts&#x27;
+import { addMonths, todayISO } from &#x27;../src/core/dates.ts&#x27;
+
+test(&#x27;Betrags- und Datumsparser&#x27;, () =&gt; {
+  assert.equal(parseAmountCents(&#x27;1.234,56&#x27;), 123456); assert.equal(parseAmountCents(&#x27;-12,30&#x27;), -1230); assert.equal(parseAmountCents(&#x27;12.30&#x27;), 1230)
+  assert.equal(parseAmountCents(&#x27;1,234.56&#x27;), 123456); assert.equal(parseAmountCents(&#x27;(5,00)&#x27;), -500); assert.equal(parseAmountCents(&#x27;5,00-&#x27;), -500); assert.equal(parseAmountCents(&#x27;+1 200,00 €&#x27;), 120000)
+  assert.equal(parseAmountCents(&#x27;1.234&#x27;), 123400); assert.equal(parseAmountCents(&#x27;abc&#x27;), null)
+  assert.equal(parseDateISO(&#x27;03.10.2026&#x27;), &#x27;2026-10-03&#x27;); assert.equal(parseDateISO(&#x27;2026-10-03T12:00:00Z&#x27;), &#x27;2026-10-03&#x27;); assert.equal(parseDateISO(&#x27;3.1.26&#x27;), &#x27;2026-01-03&#x27;); assert.equal(parseDateISO(&#x27;32.01.2026&#x27;), null)
+})
+test(&#x27;CSV: Trennzeichen, Anführungszeichen, Kopfzeilen vor der Tabelle&#x27;, () =&gt; {
+  const t = &#x27;&quot;Konto&quot;;&quot;DE02...&quot;\n\n&quot;Buchungsdatum&quot;;&quot;Wertstellung&quot;;&quot;Status&quot;;&quot;Zahlungspflichtige*r&quot;;&quot;Zahlungsempfänger*in&quot;;&quot;Verwendungszweck&quot;;&quot;Betrag (€)&quot;\n&quot;03.10.26&quot;;&quot;03.10.26&quot;;&quot;Gebucht&quot;;&quot;Ich&quot;;&quot;REWE Markt&quot;;&quot;Einkauf; Kasse 2&quot;;&quot;-12,34&quot;\n&quot;02.10.26&quot;;&quot;02.10.26&quot;;&quot;Vorgemerkt&quot;;&quot;Ich&quot;;&quot;X&quot;;&quot;Y&quot;;&quot;-1,00&quot;\n&quot;01.10.26&quot;;&quot;01.10.26&quot;;&quot;Gebucht&quot;;&quot;Arbeitgeber&quot;;&quot;Ich&quot;;&quot;Gehalt&quot;;&quot;1.850,00&quot;\n&#x27;
+  const a = analyzeCsv(t); assert.equal(a.profile, &#x27;generic&#x27;); assert.equal(a.delimiter, &#x27;;&#x27;)
+  const r = mapRows(a.body, a.mapping); assert.equal(r.pending, 1); assert.equal(r.parsed.length, 2)
+  assert.equal(r.parsed[0]!.cents, -1234); assert.equal(r.parsed[0]!.counterparty, &#x27;REWE Markt&#x27;); assert.equal(r.parsed[0]!.purpose, &#x27;Einkauf; Kasse 2&#x27;); assert.equal(r.parsed[1]!.counterparty, &#x27;Arbeitgeber&#x27;)
+  assert.equal(parseCsv(&#x27;a,b\n&quot;x,1&quot;,2\n&#x27;).rows[1]![0], &#x27;x,1&#x27;)
+})
+test(&#x27;Doppelerkennung: Re-Import, überlappende Exporte, zwei echte gleiche Buchungen&#x27;, () =&gt; {
+  const doc = newDoc(&#x27;real&#x27;); const acc = { id: uid(), name: &#x27;K&#x27;, type: &#x27;checking&#x27;, role: &#x27;consumption&#x27;, currency: &#x27;EUR&#x27;, createdAt: &#x27;&#x27; } as any; doc.accounts.push(acc)
+  const row = (d: string, c: number, n = &#x27;Kaffee&#x27;) =&gt; ({ date: d, cents: c, counterparty: n, purpose: &#x27;&#x27;, raw: &#x27;&#x27; })
+  const first = [row(&#x27;2026-01-02&#x27;, -300), row(&#x27;2026-01-02&#x27;, -300), row(&#x27;2026-01-03&#x27;, -500, &#x27;Bäcker&#x27;)]
+  let r = commitImport(doc, acc.id, first, { source: &#x27;csv&#x27; }); assert.equal(r.added, 3)
+  r = commitImport(doc, acc.id, first, { source: &#x27;csv&#x27; }); assert.equal(r.added, 0); assert.equal(r.skipped, 3)
+  r = commitImport(doc, acc.id, [row(&#x27;2026-01-03&#x27;, -500, &#x27;Bäcker&#x27;), row(&#x27;2026-01-04&#x27;, -700, &#x27;Kino&#x27;)], { source: &#x27;csv&#x27; }); assert.equal(r.added, 1)
+  r = commitImport(doc, acc.id, [row(&#x27;2026-01-02&#x27;, -300), row(&#x27;2026-01-02&#x27;, -300), row(&#x27;2026-01-02&#x27;, -300)], { source: &#x27;csv&#x27; }); assert.equal(r.added, 1) // dritter Kaffee ist neu
+  assert.equal(doc.transactions.length, 5)
+  const b = doc.imports[doc.imports.length - 1]!; assert.equal(undoImport(doc, b.id), 1); assert.equal(doc.transactions.length, 4)
+})
+test(&#x27;Trade-Republic-Import: ID-Dedupe, Gebühr getrennt, FIFO-Position&#x27;, () =&gt; {
+  const header = [&#x27;datetime&#x27;, &#x27;date&#x27;, &#x27;account_type&#x27;, &#x27;category&#x27;, &#x27;type&#x27;, &#x27;asset_class&#x27;, &#x27;name&#x27;, &#x27;symbol&#x27;, &#x27;shares&#x27;, &#x27;price&#x27;, &#x27;amount&#x27;, &#x27;fee&#x27;, &#x27;tax&#x27;, &#x27;currency&#x27;, &#x27;original_amount&#x27;, &#x27;original_currency&#x27;, &#x27;fx_rate&#x27;, &#x27;description&#x27;, &#x27;transaction_id&#x27;, &#x27;counterparty_name&#x27;, &#x27;counterparty_iban&#x27;, &#x27;payment_reference&#x27;, &#x27;mcc_code&#x27;]
+  const mk = (o: Record&lt;string, string&gt;) =&gt; header.map((h) =&gt; o[h] ?? &#x27;&#x27;)
+  const body = [
+    mk({ datetime: &#x27;2025-08-25T06:29:17.346Z&#x27;, category: &#x27;TRADING&#x27;, type: &#x27;BUY&#x27;, asset_class: &#x27;FUND&#x27;, name: &#x27;Test ETF&#x27;, symbol: &#x27;IE0000000001&#x27;, shares: &#x27;54&#x27;, price: &#x27;7.387&#x27;, amount: &#x27;-398.90&#x27;, fee: &#x27;-1.00&#x27;, transaction_id: &#x27;a1&#x27; }),
+    mk({ datetime: &#x27;2025-08-25T06:29:17.348Z&#x27;, category: &#x27;TRADING&#x27;, type: &#x27;BUY&#x27;, asset_class: &#x27;FUND&#x27;, name: &#x27;Test ETF&#x27;, symbol: &#x27;IE0000000001&#x27;, shares: &#x27;0.0138&#x27;, price: &#x27;7.387&#x27;, amount: &#x27;-0.10&#x27;, transaction_id: &#x27;a2&#x27; }),
+    mk({ datetime: &#x27;2025-09-10T20:54:15.938Z&#x27;, category: &#x27;DELIVERY&#x27;, type: &#x27;FREE_RECEIPT&#x27;, symbol: &#x27;IE0000000002&#x27;, name: &#x27;Gratis ETF&#x27;, shares: &#x27;35&#x27;, transaction_id: &#x27;a3&#x27; }),
+    mk({ datetime: &#x27;2025-09-16T09:17:34.507Z&#x27;, category: &#x27;TRADING&#x27;, type: &#x27;SELL&#x27;, symbol: &#x27;IE0000000002&#x27;, name: &#x27;Gratis ETF&#x27;, shares: &#x27;-35&#x27;, price: &#x27;88.57&#x27;, amount: &#x27;3099.95&#x27;, fee: &#x27;-1.00&#x27;, tax: &#x27;-30.39&#x27;, transaction_id: &#x27;a4&#x27; }),
+    mk({ datetime: &#x27;2025-09-16T23:19:39.881476&#x27;, category: &#x27;CASH&#x27;, type: &#x27;TAX_OPTIMIZATION&#x27;, amount: &#x27;0.000000&#x27;, tax: &#x27;30.39&#x27;, transaction_id: &#x27;a5&#x27; }),
+    mk({ datetime: &#x27;2025-09-25T12:42:39&#x27;, category: &#x27;CASH&#x27;, type: &#x27;DIVIDEND&#x27;, symbol: &#x27;IE0000000001&#x27;, shares: &#x27;54.0138&#x27;, amount: &#x27;7.67&#x27;, transaction_id: &#x27;a6&#x27; })
+  ]
+  const { parsed } = parseTradeRepublic(header, body); const doc = newDoc(&#x27;real&#x27;); const acc = { id: uid(), name: &#x27;Broker&#x27;, type: &#x27;broker&#x27;, role: &#x27;investment&#x27;, currency: &#x27;EUR&#x27;, createdAt: &#x27;&#x27; } as any; doc.accounts.push(acc)
+  assert.equal(commitImport(doc, acc.id, parsed, { source: &#x27;csv&#x27; }).added, 6); assert.equal(commitImport(doc, acc.id, parsed, { source: &#x27;csv&#x27; }).added, 0)
+  const sell = doc.transactions.find((t) =&gt; t.extId === &#x27;a4&#x27;)!; assert.equal(net(sell), 309995 - 100 - 3039) // 3068.56 €
+  const L = ledger(doc); assert.ok(Math.abs(L.get(&#x27;IE0000000001&#x27;)!.shares - 54.0138) &lt; 1e-9); assert.equal(L.get(&#x27;IE0000000002&#x27;)!.shares, 0)
+  assert.equal(Math.round(L.get(&#x27;IE0000000002&#x27;)!.realizedCents), 309995 - 100) // Einstand 0 (Gratis-Zugang)
+  const h = holdings(doc, &#x27;2025-10-01&#x27;); assert.equal(h.find((x) =&gt; x.isin === &#x27;IE0000000001&#x27;)!.price, 7.387)
+  const p = performance(doc)!; assert.ok(p.investedCents &gt; 39000 &amp;&amp; p.withdrawnCents &gt; 300000)
+})
+test(&#x27;Demo-Profil: Umbuchungen neutral, Haushalt, Limits, Ampel, Depot&#x27;, () =&gt; {
+  const doc = buildDemo(todayISO()); const range = { from: addMonths(todayISO().slice(0, 7) + &#x27;-01&#x27;, -11), to: todayISO() }
+  assert.ok(doc.transactions.length &gt; 600)
+  const transfers = doc.transactions.filter((t) =&gt; t.kind === &#x27;transfer&#x27;); assert.ok(transfers.length &gt; 100)
+  assert.ok(transfers.every((t) =&gt; t.transferToAccountId), &#x27;jede Umbuchung kennt ihr Gegenkonto&#x27;)
+  const ov = overview(doc, range); assert.ok(ov.incomeCents &gt; 2000000 &amp;&amp; ov.expenseCents &gt; 1000000)
+  const exp = doc.transactions.filter((t) =&gt; t.kind === &#x27;expense&#x27; &amp;&amp; t.date &gt;= range.from).reduce((s, t) =&gt; s - t.amountCents, 0)
+  assert.ok(Math.abs(ov.expenseCents - exp - doc.transactions.filter((t) =&gt; t.date &gt;= range.from &amp;&amp; t.date &lt;= range.to).reduce((s, t) =&gt; s + 0, 0)) &lt; 20000, &#x27;Ausgaben ohne Umbuchungen/Handel&#x27;)
+  const lr = limitsReport(doc, range); assert.ok(lr.months.some((m) =&gt; m.limits.length &amp;&amp; m.distribution.length)); assert.ok(lr.review.length &gt; 3)
+  assert.ok(new Set(lr.months.map((m) =&gt; m.plan?.name)).size &gt;= 2, &#x27;zwei Planversionen im Zeitraum&#x27;)
+  const dist = lr.months.filter((m) =&gt; !m.partial).flatMap((m) =&gt; m.distribution); assert.ok(dist.filter((d) =&gt; d.role !== &#x27;investment&#x27;).every((d) =&gt; Math.abs(d.openCents) &lt;= 0.25 * d.sollCents + 100), &#x27;Ist weicht höchstens im Rahmen von der Planbasis ab (3-Monats-Ø hinkt bei Gehaltssprung)&#x27;)
+  const fc = forecastPeriod(doc); assert.ok(fc.projectedCents &gt;= fc.soFarCents)
+  assert.ok(recurring(doc).some((r) =&gt; /netflix/.test(r.merchant)))
+  assert.ok(insights(doc).length &gt; 0); assert.ok(categoryBreakdown(doc, range).items.length &gt; 4); assert.ok(sankey(doc, range).links.length &gt; 5)
+  assert.ok(weekdayMatrix(doc, range).categories.length &gt; 3)
+  const nw = netWorthSeries(doc, range, 12); assert.equal(nw.points.length &gt;= 2, true)
+  const bal = makeBalanceFn(doc); const snap = doc.balances.find((b) =&gt; b.accountId === doc.accounts[1]!.id)!; assert.equal(bal(snap.accountId, snap.date).cents, snap.cents)
+  const perf = performance(doc)!; assert.ok(perf.valueCents &gt; 0 &amp;&amp; perf.xirr != null)
+})
+</code></pre></body></html>

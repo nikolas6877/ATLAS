@@ -1,0 +1,112 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/main/store.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/main/store.ts</p><h1>Quellcode/src/main/store.ts</h1><p>6626 Bytes, SHA-256 64c415c173643d596ee637d1756c9f5c4eec1c117498cc7ea7e29da424b32ad3</p><p><a href="../../../../raw/Quellcode/src/main/store.ts.txt">Rohtext</a></p><pre><code>import * as fs from &#x27;node:fs&#x27;
+import * as path from &#x27;node:path&#x27;
+import type { Doc } from &#x27;../shared/types&#x27;
+import { AtlasError } from &#x27;../shared/errors&#x27;
+import { APP_VERSION, SCHEMA_VERSION, defaultTemplates, newDoc } from &#x27;../core/finance&#x27;
+import { DEFAULT_SETTINGS } from &#x27;../core/finance&#x27;
+import { VaultHeader, createVault, encryptFile, openWithPassword, openWithRecovery, parseHeader, rewrapPassword, rewrapRecovery, verifyPassword } from &#x27;./vault&#x27;
+
+/** Migrationen: Eintrag i hebt Schema (i+1) auf (i+2) an. Sie laufen in Reihenfolge, nach automatischem Backup und nur im Speicher; erst bei Erfolg wird gespeichert. */
+export const MIGRATIONS: ((doc: Doc) =&gt; void)[] = [
+  // (doc) =&gt; { /* Schema 1 → 2 */ }
+]
+export function ensureDefaults(doc: Doc) { // vorwärtskompatibel: fehlende Felder ergänzen, nie löschen
+  const d = newDoc(doc.meta?.profile ?? &#x27;real&#x27;)
+  for (const k of Object.keys(d) as (keyof Doc)[]) if ((doc as any)[k] === undefined) (doc as any)[k] = (d as any)[k]
+  doc.settings = { ...DEFAULT_SETTINGS, ...doc.settings, ai: { ...DEFAULT_SETTINGS.ai, ...doc.settings.ai }, taxes: { ...DEFAULT_SETTINGS.taxes, ...doc.settings.taxes } }
+  doc.secrets = { aiKeys: {}, logins: {}, ...doc.secrets }
+  if (!doc.reportTemplates?.length) doc.reportTemplates = defaultTemplates()
+}
+export function migrate(doc: Doc, backup: (label: string) =&gt; void, target = SCHEMA_VERSION, migs = MIGRATIONS): boolean {
+  if (doc.schema &gt; target) throw new AtlasError(&#x27;ATL-6002&#x27;)
+  if (doc.schema === target) return false
+  backup(`pre-migrate-v${doc.schema}`)
+  const snapshot = structuredClone(doc)
+  try { while (doc.schema &lt; target) { migs[doc.schema - 1]!(doc); doc.schema++ } } catch (e: any) { Object.assign(doc, snapshot); throw new AtlasError(&#x27;ATL-6001&#x27;, e?.message) }
+  doc.meta.lastMigration = new Date().toISOString(); doc.meta.appVersion = APP_VERSION
+  return true
+}
+
+export class Store {
+  doc: Doc | null = null
+  private dek: Buffer | null = null
+  private header: VaultHeader | null = null
+  private timer: NodeJS.Timeout | null = null
+  dirty = false
+  constructor(public dir: string, public profile: &#x27;real&#x27; | &#x27;demo&#x27;, public backupDirFn: () =&gt; string) {}
+  get file() { return path.join(this.dir, &#x27;profiles&#x27;, `${this.profile}.atlas`) }
+  exists() { return fs.existsSync(this.file) }
+  get unlocked() { return !!this.doc }
+  private ensureDir(p: string) { fs.mkdirSync(p, { recursive: true }) }
+
+  create(password: string, init?: (d: Doc) =&gt; Doc): string {
+    const v = createVault(password); this.dek = v.dek; this.header = v.header
+    this.doc = init ? init(newDoc(this.profile)) : newDoc(this.profile); this.doc.meta.profile = this.profile
+    this.saveNow(); return v.recoveryKey
+  }
+  private finishOpen(r: { dek: Buffer; header: VaultHeader; doc: Doc }) {
+    this.dek = r.dek; this.header = r.header; this.doc = r.doc
+    ensureDefaults(this.doc)
+    const changed = migrate(this.doc, (label) =&gt; this.backup(label))
+    if (changed) this.saveNow()
+    this.autoBackup()
+  }
+  unlock(password: string) {
+    if (!this.exists()) throw new AtlasError(&#x27;ATL-1005&#x27;)
+    this.finishOpen(openWithPassword(fs.readFileSync(this.file), password))
+  }
+  unlockWithRecovery(recoveryKey: string, newPassword: string) {
+    if (!this.exists()) throw new AtlasError(&#x27;ATL-1005&#x27;)
+    const r = openWithRecovery(fs.readFileSync(this.file), recoveryKey)
+    r.header = rewrapPassword(r.header, r.dek, newPassword); this.finishOpen(r); this.saveNow()
+  }
+  changePassword(oldPw: string, newPw: string) {
+    if (!this.header || !this.dek) throw new AtlasError(&#x27;ATL-1006&#x27;)
+    if (!verifyPassword(this.header, oldPw)) throw new AtlasError(&#x27;ATL-1001&#x27;)
+    this.header = rewrapPassword(this.header, this.dek, newPw); this.saveNow()
+  }
+  newRecovery(password: string): string {
+    if (!this.header || !this.dek) throw new AtlasError(&#x27;ATL-1006&#x27;)
+    if (!verifyPassword(this.header, password)) throw new AtlasError(&#x27;ATL-1001&#x27;)
+    const r = rewrapRecovery(this.header, this.dek); this.header = r.header; this.saveNow(); return r.recoveryKey
+  }
+  touch() { this.dirty = true; if (this.timer) clearTimeout(this.timer); this.timer = setTimeout(() =&gt; { try { this.saveNow() } catch { /* wird beim nächsten Speichern erneut versucht */ } }, 1500) }
+  saveNow() {
+    if (!this.doc || !this.dek || !this.header) return
+    if (this.timer) { clearTimeout(this.timer); this.timer = null }
+    try {
+      this.ensureDir(path.dirname(this.file))
+      const tmp = this.file + &#x27;.tmp&#x27;
+      fs.writeFileSync(tmp, encryptFile(this.dek, this.header, this.doc))
+      if (fs.existsSync(this.file)) fs.copyFileSync(this.file, this.file + &#x27;.prev&#x27;)
+      fs.renameSync(tmp, this.file); this.dirty = false
+    } catch (e: any) { if (e instanceof AtlasError) throw e; throw new AtlasError(&#x27;ATL-6003&#x27;, e?.message) }
+  }
+  lock() { try { if (this.dirty) this.saveNow() } finally { this.doc = null; this.dek = null; this.header = null } }
+
+  // ---- Sicherungen: Kopien der verschlüsselten Datei (kein Entschlüsseln nötig) ----
+  backupDir() { const d = this.backupDirFn() || path.join(this.dir, &#x27;backups&#x27;); this.ensureDir(d); return d }
+  backup(label: string): string | null {
+    if (!this.exists()) return null
+    const name = `${this.profile}-${label}.atlas`, dest = path.join(this.backupDir(), name)
+    fs.copyFileSync(this.file, dest); return dest
+  }
+  autoBackup() {
+    const day = new Date().toISOString().slice(0, 10), dest = path.join(this.backupDir(), `${this.profile}-${day}.atlas`)
+    if (!fs.existsSync(dest) &amp;&amp; this.exists()) fs.copyFileSync(this.file, dest)
+    const files = fs.readdirSync(this.backupDir()).filter((f) =&gt; f.startsWith(this.profile + &#x27;-&#x27;) &amp;&amp; /\d{4}-\d{2}-\d{2}\.atlas$/.test(f)).sort()
+    for (const f of files.slice(0, Math.max(0, files.length - 14))) fs.rmSync(path.join(this.backupDir(), f), { force: true })
+  }
+  listBackups() {
+    return fs.readdirSync(this.backupDir()).filter((f) =&gt; f.startsWith(this.profile + &#x27;-&#x27;) &amp;&amp; f.endsWith(&#x27;.atlas&#x27;)).map((f) =&gt; { const s = fs.statSync(path.join(this.backupDir(), f)); return { file: f, size: s.size, at: s.mtime.toISOString() } }).sort((a, b) =&gt; (a.at &lt; b.at ? 1 : -1))
+  }
+  /** Stellt eine Sicherung wieder her: aktuelle Datei wird vorher als &quot;vor-wiederherstellung&quot; gesichert. Danach muss neu angemeldet werden. */
+  restore(file: string) {
+    const src = path.join(this.backupDir(), path.basename(file))
+    if (!fs.existsSync(src) || fs.statSync(src).size &lt; 50) throw new AtlasError(&#x27;ATL-6004&#x27;)
+    parseHeader(fs.readFileSync(src))
+    this.lock(); this.backup(`vor-wiederherstellung-${Date.now()}`)
+    fs.copyFileSync(src, this.file)
+  }
+}
+</code></pre></body></html>

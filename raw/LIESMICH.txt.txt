@@ -1,0 +1,8 @@
+ATLAS Private Finance, Version 0.1.0
+
+1. ZIP vollstaendig entpacken
+2. INSTALL.bat doppelklicken
+3. Beim ersten Start Master-Passwort festlegen und Wiederherstellungsschluessel aufbewahren
+
+Alles Weitere steht in TUTORIAL.md (auch Fehlercodes). Updates: neues ZIP entpacken, wieder INSTALL.bat.
+Ordner "Quellcode" ist fuer GitHub und weitere Entwicklung (nicht zum Starten noetig).

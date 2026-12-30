@@ -1,0 +1,23 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DEINSTALLIEREN.bat</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../index.html">Start</a> / DEINSTALLIEREN.bat</p><h1>DEINSTALLIEREN.bat</h1><p>683 Bytes, SHA-256 69b159b226e4d7b7cf5c8bd186fcf377158f1920206568719c0dcb43ae5d861a</p><p><a href="../raw/DEINSTALLIEREN.bat.txt">Rohtext</a></p><pre><code>@echo off
+setlocal
+title ATLAS deinstallieren
+echo.
+echo  ATLAS-Programm wird entfernt. Deine Daten (%APPDATA%\ATLAS) bleiben standardmaessig erhalten.
+echo.
+taskkill /im ATLAS.exe /f &gt;nul 2&gt;nul
+timeout /t 1 /nobreak &gt;nul
+rmdir /s /q &quot;%LOCALAPPDATA%\Programs\ATLAS&quot; 2&gt;nul
+del &quot;%USERPROFILE%\Desktop\ATLAS.lnk&quot; 2&gt;nul
+del &quot;%APPDATA%\Microsoft\Windows\Start Menu\Programs\ATLAS.lnk&quot; 2&gt;nul
+echo  Programm entfernt.
+echo.
+choice /c JN /n /m &quot; Auch ALLE Daten, Sicherungen und Profile loeschen? (J = ja, N = nein, behalten) &quot;
+if errorlevel 2 goto keep
+rmdir /s /q &quot;%APPDATA%\ATLAS&quot; 2&gt;nul
+echo  Daten geloescht.
+goto end
+:keep
+echo  Daten bleiben erhalten.
+:end
+pause
+</code></pre></body></html>

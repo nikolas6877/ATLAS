@@ -1,0 +1,110 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/importers.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/importers.ts</p><h1>Quellcode/src/core/importers.ts</h1><p>8749 Bytes, SHA-256 653b2533c1a3e25ee94453b32f2bd3391d88a760f57f97b3d2c2270f66cda727</p><p><a href="../../../../raw/Quellcode/src/core/importers.ts.txt">Rohtext</a></p><pre><code>import { parseAmountCents, parseCsv, parseDateISO } from &#x27;./csv&#x27;
+import { norm } from &#x27;./categorize&#x27;
+import type { Kind, Sec } from &#x27;../shared/types&#x27;
+import { AtlasError } from &#x27;../shared/errors&#x27;
+
+export interface ParsedRow { date: string; ts?: string; cents: number; feeCents?: number; taxCents?: number; counterparty: string; purpose: string; counterIban?: string; extId?: string; kind?: Kind; sec?: Sec; currency?: string; raw: string }
+export interface Mapping { date?: number; valueDate?: number; amount?: number; debit?: number; credit?: number; payer?: number; payee?: number; counterparty?: number; purpose?: number; iban?: number; status?: number; currency?: number }
+export interface CsvAnalysis { delimiter: string; headerIndex: number; header: string[]; body: string[][]; profile: &#x27;trade_republic&#x27; | &#x27;generic&#x27;; mapping: Mapping; signature: string }
+
+const has = (h: string, words: string[]) =&gt; words.some((w) =&gt; h.includes(w))
+export function autoMapping(header: string[]): Mapping {
+  const m: Mapping = {}
+  const hs = header.map((h) =&gt; h.toLowerCase().trim())
+  const find = (pred: (h: string) =&gt; boolean) =&gt; { const i = hs.findIndex(pred); return i &gt;= 0 ? i : undefined }
+  m.date = find((h) =&gt; has(h, [&#x27;buchungsdatum&#x27;, &#x27;buchungstag&#x27;, &#x27;booking date&#x27;, &#x27;buchungsdat&#x27;])) ?? find((h) =&gt; h === &#x27;datum&#x27; || h === &#x27;date&#x27; || h.startsWith(&#x27;datum&#x27;)) ?? find((h) =&gt; has(h, [&#x27;buchung&#x27;])) ?? find((h) =&gt; has(h, [&#x27;valuta&#x27;, &#x27;wertstellung&#x27;, &#x27;wert&#x27;]))
+  m.valueDate = find((h) =&gt; has(h, [&#x27;wertstellung&#x27;, &#x27;valuta&#x27;, &#x27;value date&#x27;]) || h === &#x27;wert&#x27;)
+  m.amount = find((h) =&gt; has(h, [&#x27;betrag&#x27;, &#x27;amount&#x27;, &#x27;umsatz in&#x27;, &#x27;umsatz (&#x27;]) &amp;&amp; !has(h, [&#x27;ursprüng&#x27;, &#x27;original&#x27;, &#x27;gebühr&#x27;]))
+  m.debit = find((h) =&gt; h === &#x27;soll&#x27; || h.startsWith(&#x27;soll &#x27;))
+  m.credit = find((h) =&gt; h === &#x27;haben&#x27; || h.startsWith(&#x27;haben &#x27;))
+  m.payer = find((h) =&gt; has(h, [&#x27;zahlungspflichtig&#x27;]))
+  m.payee = find((h) =&gt; has(h, [&#x27;zahlungsempfänger&#x27;, &#x27;zahlungsempfaenger&#x27;]))
+  m.counterparty = find((h) =&gt; has(h, [&#x27;begünstigter&#x27;, &#x27;beguenstigter&#x27;, &#x27;auftraggeber&#x27;, &#x27;empfänger&#x27;, &#x27;counterparty&#x27;, &#x27;name&#x27;, &#x27;partner&#x27;])) 
+  if (m.counterparty === m.payer || m.counterparty === m.payee) m.counterparty = undefined
+  m.purpose = find((h) =&gt; has(h, [&#x27;verwendungszweck&#x27;, &#x27;buchungstext&#x27;, &#x27;zweck&#x27;, &#x27;purpose&#x27;, &#x27;beschreibung&#x27;, &#x27;description&#x27;, &#x27;text&#x27;]))
+  m.iban = find((h) =&gt; has(h, [&#x27;iban&#x27;, &#x27;kontonummer&#x27;]))
+  m.status = find((h) =&gt; h === &#x27;status&#x27;)
+  m.currency = find((h) =&gt; has(h, [&#x27;währung&#x27;, &#x27;waehrung&#x27;, &#x27;currency&#x27;]))
+  return m
+}
+export function analyzeCsv(text: string): CsvAnalysis {
+  const { rows, delimiter } = parseCsv(text)
+  if (rows.length &lt; 2) throw new AtlasError(&#x27;ATL-2001&#x27;)
+  const h0 = rows[0]!.map((x) =&gt; x.toLowerCase().trim())
+  if (h0.includes(&#x27;transaction_id&#x27;) &amp;&amp; h0.includes(&#x27;type&#x27;) &amp;&amp; h0.includes(&#x27;category&#x27;)) {
+    return { delimiter, headerIndex: 0, header: rows[0]!, body: rows.slice(1), profile: &#x27;trade_republic&#x27;, mapping: {}, signature: &#x27;trade_republic&#x27; }
+  }
+  let hi = rows.findIndex((r, i) =&gt; i &lt; 40 &amp;&amp; r.some((c) =&gt; /datum|buchung|date|valuta/i.test(c)) &amp;&amp; r.some((c) =&gt; /betrag|amount|umsatz|soll|haben/i.test(c)))
+  if (hi &lt; 0) hi = 0
+  const header = rows[hi]!
+  return { delimiter, headerIndex: hi, header, body: rows.slice(hi + 1), profile: &#x27;generic&#x27;, mapping: autoMapping(header), signature: header.map((h) =&gt; h.trim().toLowerCase()).join(&#x27;|&#x27;) }
+}
+export function mapRows(body: string[][], m: Mapping): { parsed: ParsedRow[]; bad: number; pending: number } {
+  if (m.date == null || (m.amount == null &amp;&amp; m.debit == null &amp;&amp; m.credit == null)) throw new AtlasError(&#x27;ATL-2002&#x27;)
+  const parsed: ParsedRow[] = []; let bad = 0, pending = 0
+  for (const r of body) {
+    if (m.status != null &amp;&amp; /vorgemerkt|pending|offen|reserviert/i.test(r[m.status] ?? &#x27;&#x27;)) { pending++; continue }
+    const date = parseDateISO(r[m.date!]) ?? (m.valueDate != null ? parseDateISO(r[m.valueDate]) : null)
+    let cents: number | null = null
+    if (m.amount != null) cents = parseAmountCents(r[m.amount])
+    else {
+      const d = m.debit != null ? parseAmountCents(r[m.debit]) : null, c = m.credit != null ? parseAmountCents(r[m.credit]) : null
+      if (d != null &amp;&amp; d !== 0) cents = -Math.abs(d); else if (c != null) cents = Math.abs(c)
+    }
+    if (!date || cents == null) { bad++; continue }
+    let counterparty = &#x27;&#x27;
+    if (m.payer != null || m.payee != null) counterparty = (cents &lt; 0 ? r[m.payee ?? -1] : r[m.payer ?? -1]) ?? &#x27;&#x27;
+    if (!counterparty &amp;&amp; m.counterparty != null) counterparty = r[m.counterparty] ?? &#x27;&#x27;
+    parsed.push({ date, cents, counterparty: counterparty.trim(), purpose: (m.purpose != null ? r[m.purpose] ?? &#x27;&#x27; : &#x27;&#x27;).replace(/\s+/g, &#x27; &#x27;).trim(), counterIban: m.iban != null ? (r[m.iban] ?? &#x27;&#x27;).replace(/\s/g, &#x27;&#x27;) || undefined : undefined, currency: m.currency != null ? r[m.currency] || undefined : undefined, raw: r.join(&#x27;;&#x27;) })
+  }
+  if (!parsed.length) throw new AtlasError(&#x27;ATL-2003&#x27;)
+  return { parsed, bad, pending }
+}
+const euro = (s: string | undefined) =&gt; { const v = parseFloat(String(s ?? &#x27;&#x27;).replace(&#x27;,&#x27;, &#x27;.&#x27;)); return isFinite(v) ? Math.round(v * 100 + (v &lt; 0 ? -1e-9 : 1e-9)) : 0 }
+const TR_KIND: Record&lt;string, Kind&gt; = { BUY: &#x27;trade&#x27;, SELL: &#x27;trade&#x27;, FREE_RECEIPT: &#x27;trade&#x27;, DIVIDEND: &#x27;dividend&#x27;, INTEREST_PAYMENT: &#x27;interest&#x27;, KINDERGELD_BONUS: &#x27;bonus&#x27;, BENEFITS_SAVEBACK: &#x27;bonus&#x27;, STOCKPERK: &#x27;bonus&#x27;, TAX_OPTIMIZATION: &#x27;tax&#x27;, CARD_TRANSACTION: &#x27;expense&#x27; }
+/** Trade-Republic-Export (Spalten: datetime, category, type, symbol, shares, price, amount, fee, tax, transaction_id …) */
+export function parseTradeRepublic(header: string[], body: string[][]): { parsed: ParsedRow[]; bad: number } {
+  const ix = (n: string) =&gt; header.findIndex((h) =&gt; h.trim().toLowerCase() === n)
+  const I = { dt: ix(&#x27;datetime&#x27;), date: ix(&#x27;date&#x27;), type: ix(&#x27;type&#x27;), name: ix(&#x27;name&#x27;), sym: ix(&#x27;symbol&#x27;), shares: ix(&#x27;shares&#x27;), price: ix(&#x27;price&#x27;), amount: ix(&#x27;amount&#x27;), fee: ix(&#x27;fee&#x27;), tax: ix(&#x27;tax&#x27;), id: ix(&#x27;transaction_id&#x27;), desc: ix(&#x27;description&#x27;), cn: ix(&#x27;counterparty_name&#x27;), ci: ix(&#x27;counterparty_iban&#x27;), ref: ix(&#x27;payment_reference&#x27;), ac: ix(&#x27;asset_class&#x27;) }
+  const parsed: ParsedRow[] = []; let bad = 0
+  for (const r of body) {
+    const g = (i: number) =&gt; (i &gt;= 0 ? (r[i] ?? &#x27;&#x27;).trim() : &#x27;&#x27;)
+    const dt = g(I.dt) || g(I.date), date = parseDateISO(dt)
+    if (!date) { bad++; continue }
+    const type = g(I.type).toUpperCase()
+    const kind: Kind = TR_KIND[type] ?? (type.startsWith(&#x27;TRANSFER&#x27;) ? &#x27;transfer&#x27; : &#x27;bonus&#x27;)
+    const shares = parseFloat(g(I.shares)) || 0, price = parseFloat(g(I.price)) || undefined
+    let sec: Sec | undefined
+    if (type === &#x27;BUY&#x27; || type === &#x27;SELL&#x27; || type === &#x27;FREE_RECEIPT&#x27;) sec = { isin: g(I.sym), name: g(I.name) || undefined, assetClass: g(I.ac) || undefined, shares, price, type: type === &#x27;BUY&#x27; ? &#x27;buy&#x27; : type === &#x27;SELL&#x27; ? &#x27;sell&#x27; : &#x27;receipt&#x27; }
+    else if (type === &#x27;DIVIDEND&#x27;) sec = { isin: g(I.sym), name: g(I.name) || undefined, shares: 0, type: &#x27;dividend&#x27; }
+    parsed.push({ date, ts: dt, cents: euro(g(I.amount)), feeCents: euro(g(I.fee)) || undefined, taxCents: euro(g(I.tax)) || undefined, counterparty: g(I.cn) || g(I.name) || (type === &#x27;BUY&#x27; || type === &#x27;SELL&#x27; ? g(I.sym) : &#x27;Trade Republic&#x27;), purpose: g(I.desc) || g(I.ref), counterIban: g(I.ci).replace(/\s/g, &#x27;&#x27;) || undefined, extId: g(I.id) || undefined, kind, sec, raw: `${type}|${g(I.sym)}|${g(I.amount)}` })
+  }
+  if (!parsed.length) throw new AtlasError(&#x27;ATL-2003&#x27;)
+  return { parsed, bad }
+}
+/** Fingerabdruck für Zeilen ohne eindeutige ID */
+export function fingerprint(accountId: string, p: Pick&lt;ParsedRow, &#x27;date&#x27; | &#x27;cents&#x27; | &#x27;counterparty&#x27; | &#x27;purpose&#x27;&gt;): string {
+  return `${accountId}|${p.date}|${p.cents}|${norm(p.counterparty).slice(0, 40)}|${norm(p.purpose).slice(0, 80)}`
+}
+/**
+ * Doppelerkennung: Zeilen mit ID werden über die ID erkannt. Zeilen ohne ID als Multimenge je Fingerabdruck:
+ * Enthält die Datei n gleiche Zeilen und es existieren schon m (&lt; n), werden n − m ergänzt. So bleiben zwei echte,
+ * gleiche Buchungen am selben Tag erhalten, und ein Re-Import erzeugt nichts doppelt.
+ */
+export function planImport(existingKeys: Set&lt;string&gt;, existingFpCount: Map&lt;string, number&gt;, accountId: string, rows: ParsedRow[]): { add: { row: ParsedRow; key: string }[]; skipped: number } {
+  const add: { row: ParsedRow; key: string }[] = []; let skipped = 0
+  const seen = new Map&lt;string, number&gt;()
+  for (const row of rows) {
+    if (row.extId) {
+      const key = `${accountId}|x|${row.extId}`
+      if (existingKeys.has(key)) { skipped++; continue }
+      add.push({ row, key }); continue
+    }
+    const fp = fingerprint(accountId, row), k = seen.get(fp) ?? 0
+    seen.set(fp, k + 1)
+    if (k &lt; (existingFpCount.get(fp) ?? 0)) { skipped++; continue }
+    add.push({ row, key: `${fp}#${k}` })
+  }
+  return { add, skipped }
+}
+</code></pre></body></html>

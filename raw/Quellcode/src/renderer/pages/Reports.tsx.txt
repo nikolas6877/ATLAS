@@ -1,0 +1,27 @@
+import { useEffect, useState } from 'react'
+import { call, fmtDate } from '../api'
+import { Badge, Btn, Card, Empty, Field, Modal, useAction, useApp, useData } from '../ui'
+const KINDS: Record<string, string> = { week: 'Woche', month: 'Monat', quarter: 'Quartal', year: 'Jahr' }
+export default function Reports() {
+  const { boot, bump } = useApp(), { run, busy } = useAction(), tpls: any[] = boot.templates, list = useData<any[]>('rep.list', {})
+  const [id, setId] = useState(tpls.find((t) => t.kind === 'month')?.id ?? tpls[0]?.id), t = tpls.find((x) => x.id === id), [key, setKey] = useState(''), [edit, setEdit] = useState<any>(null), [done, setDone] = useState<any>(null)
+  useEffect(() => { if (t) void call<string>('rep.defaultKey', { kind: t.kind }).then(setKey) }, [id]) // eslint-disable-line
+  const y = +boot.today.slice(0, 4), months = Array.from({ length: 36 }, (_, i) => { const d = new Date(+boot.today.slice(0, 4), +boot.today.slice(5, 7) - 1 - i, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` })
+  const quarters = Array.from({ length: 12 }, (_, i) => { const q = Math.floor((+boot.today.slice(5, 7) - 1) / 3) - i, yy = y + Math.floor(q / 4); return `${yy}-Q${((q % 4) + 4) % 4 + 1}` })
+  return <div className="grid g3b">
+    <div><Card title="Vorlagen" pad={false}>{tpls.map((x) => <div key={x.id} className={'list-item' + (x.id === id ? ' on' : '')} onClick={() => setId(x.id)} style={{ margin: 8 }}><b style={{ color: 'var(--ink)' }}>{x.name}</b><small>{x.subtitle} · {x.sections.filter((s: any) => s.enabled).length} Abschnitte</small></div>)}</Card></div>
+    <div>{t && <><Card title={t.name} right={<Btn small kind="ghost" onClick={() => setEdit(JSON.parse(JSON.stringify(t)))}>Vorlage anpassen</Btn>}>
+      <div className="row"><Field label="Zeitraum">{t.kind === 'month' ? <select value={key} onChange={(e) => setKey(e.target.value)}>{months.map((m) => <option key={m} value={m}>{m}</option>)}</select> : t.kind === 'quarter' ? <select value={key} onChange={(e) => setKey(e.target.value)}>{quarters.map((m) => <option key={m} value={m}>{m}</option>)}</select> : t.kind === 'year' ? <select value={key} onChange={(e) => setKey(e.target.value)}>{[y, y - 1, y - 2, y - 3].map((m) => <option key={m} value={String(m)}>{m}</option>)}</select> : <input type="date" value={key} onChange={(e) => setKey(e.target.value)} title="Montag der Woche" />}</Field>
+        <Btn disabled={busy || !key} onClick={() => run(async () => { const r = await call('rep.generate', { templateId: id, key }); setDone(r); list.reload() }, undefined, false)}>{busy ? 'Erzeuge PDF …' : 'PDF erstellen'}</Btn></div>
+      <p className="note">Abschnitte: {t.sections.filter((s: any) => s.enabled).map((s: any) => s.title).join(' · ')}</p>
+      {done && <p className="pos">Fertig: {done.label}. Das PDF wurde im Ordner Dokumente\ATLAS\Berichte gespeichert und geöffnet.</p>}</Card>
+      <Card title="Erzeugte Berichte" right={<Btn small kind="ghost" onClick={() => call('rep.folder')}>Ordner öffnen</Btn>} pad={false}>{list.data?.length ? <table><thead><tr><th>Bericht</th><th>Art</th><th>Erstellt</th><th /></tr></thead><tbody>{list.data.map((r) => <tr key={r.id}><td><b style={{ color: 'var(--ink)' }}>{r.label}</b></td><td><Badge>{KINDS[r.kind]}</Badge></td><td className="mute">{new Date(r.createdAt).toLocaleString('de-DE')}</td><td className="r"><Btn small kind="ghost" onClick={() => call('rep.open', { id: r.id })}>Öffnen</Btn></td></tr>)}</tbody></table> : <Empty>Noch keine Berichte erzeugt.</Empty>}</Card></>}</div>
+    {edit && <Modal wide title={`Vorlage anpassen · ${edit.name}`} onClose={() => setEdit(null)} footer={<><Btn kind="ghost" onClick={() => setEdit(null)}>Abbrechen</Btn><Btn onClick={() => run(async () => { await call('rep.saveTemplate', edit); setEdit(null); bump() }, 'Vorlage gespeichert')}>Speichern</Btn></>}>
+      <div className="form"><Field label="Name"><input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></Field><Field label="Untertitel"><input value={edit.subtitle} onChange={(e) => setEdit({ ...edit, subtitle: e.target.value })} /></Field></div>
+      <h4 style={{ margin: '14px 0 6px' }}>Abschnitte (Reihenfolge von oben nach unten)</h4>
+      {edit.sections.map((s: any, i: number) => <div key={s.id} className="row c" style={{ marginBottom: 6 }}><input type="checkbox" checked={s.enabled} onChange={(e) => setEdit({ ...edit, sections: edit.sections.map((x: any, j: number) => (j === i ? { ...x, enabled: e.target.checked } : x)) })} /><input style={{ flex: 1 }} value={s.title} onChange={(e) => setEdit({ ...edit, sections: edit.sections.map((x: any, j: number) => (j === i ? { ...x, title: e.target.value } : x)) })} /><span className="note" style={{ width: 90 }}>{s.id}</span><Btn small kind="ghost" disabled={i === 0} onClick={() => { const a = [...edit.sections]; [a[i - 1], a[i]] = [a[i]!, a[i - 1]!]; setEdit({ ...edit, sections: a }) }}>↑</Btn><Btn small kind="ghost" disabled={i === edit.sections.length - 1} onClick={() => { const a = [...edit.sections]; [a[i + 1], a[i]] = [a[i]!, a[i + 1]!]; setEdit({ ...edit, sections: a }) }}>↓</Btn></div>)}
+      <Field label="Eigener Schlusstext (optional)" wide><textarea rows={3} value={edit.note ?? ''} onChange={(e) => setEdit({ ...edit, note: e.target.value })} /></Field>
+      <p className="note">Verfügbare Abschnitte: kpi, cashflow, categories, limits, household, networth, portfolio, recurring, insights, topTx. Die KI kann diese Vorlagen lesen.</p></Modal>}
+  </div>
+}
+void fmtDate

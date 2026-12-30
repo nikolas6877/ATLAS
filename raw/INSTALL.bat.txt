@@ -1,0 +1,51 @@
+@echo off
+setlocal
+title ATLAS Installation
+cd /d "%~dp0"
+echo.
+echo  ATLAS wird installiert ...
+echo.
+if not exist "%~dp0ATLAS\ATLAS.exe" (
+  echo  Bitte das ZIP zuerst vollstaendig entpacken und INSTALL.bat aus dem entpackten Ordner starten.
+  pause
+  exit /b 1
+)
+set "TARGET=%LOCALAPPDATA%\Programs\ATLAS"
+set "DATA=%APPDATA%\ATLAS"
+
+taskkill /im ATLAS.exe /f >nul 2>nul
+timeout /t 1 /nobreak >nul
+
+echo  Kopiere Programmdateien nach %TARGET%
+robocopy "%~dp0ATLAS" "%TARGET%" /MIR /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 (
+  echo  Kopieren fehlgeschlagen. Bitte pruefen, ob ATLAS noch laeuft, und erneut versuchen.
+  pause
+  exit /b 1
+)
+
+echo  Entferne Windows-Sperrvermerk ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Path '%TARGET%' -Recurse -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue" >nul 2>nul
+
+if not exist "%DATA%" mkdir "%DATA%"
+if not exist "%DATA%\profiles\real.atlas" (
+  if not exist "%DATA%\import.env" (
+    for %%P in ("%USERPROFILE%\Downloads\ATLAS_test\.env" "%USERPROFILE%\Downloads\ATLAS_Test-ERP\.env" "%USERPROFILE%\Downloads\ATLAS_Test-ERP\ATLAS_Test-ERP\.env" "%~dp0.env") do (
+      if exist "%%~P" if not exist "%DATA%\import.env" (
+        copy /y "%%~P" "%DATA%\import.env" >nul
+        echo  YAXI-Schluessel aus frueherer Installation gefunden, werden beim ersten Start uebernommen.
+      )
+    )
+  )
+)
+
+echo  Lege Verknuepfungen an ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=New-Object -ComObject WScript.Shell; foreach($d in @([Environment]::GetFolderPath('Desktop'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'))){ $l=$s.CreateShortcut((Join-Path $d 'ATLAS.lnk')); $l.TargetPath='%TARGET%\ATLAS.exe'; $l.WorkingDirectory='%TARGET%'; $l.IconLocation='%TARGET%\resources\app\assets\icon.ico'; $l.Description='ATLAS Private Finance'; $l.Save() }" >nul 2>nul
+
+echo.
+echo  Fertig. ATLAS startet jetzt. Zukuenftig: Verknuepfung "ATLAS" auf dem Desktop.
+echo  Deine Daten liegen getrennt in %DATA% und bleiben bei Updates erhalten.
+echo.
+start "" "%TARGET%\ATLAS.exe"
+timeout /t 4 /nobreak >nul
+exit /b 0

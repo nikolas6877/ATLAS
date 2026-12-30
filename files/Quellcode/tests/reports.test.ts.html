@@ -1,0 +1,15 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/tests/reports.test.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../index.html">Start</a> / Quellcode/tests/reports.test.ts</p><h1>Quellcode/tests/reports.test.ts</h1><p>907 Bytes, SHA-256 8b1b271daa8c68e7c22537f5caf0943918fc079be7120a733f8cd66faf06db45</p><p><a href="../../../raw/Quellcode/tests/reports.test.ts.txt">Rohtext</a></p><pre><code>import { test } from &#x27;node:test&#x27;
+import assert from &#x27;node:assert/strict&#x27;
+import { buildReport, defaultKey } from &#x27;../src/main/reports.ts&#x27;
+import { buildDemo } from &#x27;../src/core/demo.ts&#x27;
+test(&#x27;Berichte (alle vier Arten) enthalten alle aktiven Abschnitte und SVG-Diagramme&#x27;, () =&gt; {
+  const doc = buildDemo()
+  for (const [tpl, kind] of [[&#x27;tpl_week&#x27;, &#x27;week&#x27;], [&#x27;tpl_month&#x27;, &#x27;month&#x27;], [&#x27;tpl_quarter&#x27;, &#x27;quarter&#x27;], [&#x27;tpl_year&#x27;, &#x27;year&#x27;]] as const) {
+    const r = buildReport(doc, tpl, defaultKey(kind as any), { logo: &#x27;data:image/png;base64,AA==&#x27;, fontCss: &#x27;&#x27; })
+    const t = doc.reportTemplates.find((x) =&gt; x.id === tpl)!
+    for (const s of t.sections) assert.ok(r.html.includes(`&lt;h2&gt;${s.title}&lt;/h2&gt;`), `${tpl}: ${s.title}`)
+    assert.ok(!r.html.includes(&#x27;konnte nicht erzeugt werden&#x27;), tpl + &#x27; Fehler im Abschnitt&#x27;)
+    if (kind !== &#x27;week&#x27;) assert.ok(r.html.includes(&#x27;&lt;svg&#x27;), tpl + &#x27; ohne Diagramm&#x27;)
+  }
+})
+</code></pre></body></html>

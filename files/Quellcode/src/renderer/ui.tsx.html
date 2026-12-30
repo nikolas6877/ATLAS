@@ -1,0 +1,73 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/renderer/ui.tsx</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/renderer/ui.tsx</p><h1>Quellcode/src/renderer/ui.tsx</h1><p>7385 Bytes, SHA-256 3b595b2d12051e9f844d7b8338008137d0eb09dcfbf563b4bb4438b739ede7c3</p><p><a href="../../../../raw/Quellcode/src/renderer/ui.tsx.txt">Rohtext</a></p><pre><code>import { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from &#x27;react&#x27;
+import { call } from &#x27;./api&#x27;
+
+export interface Range { from: string; to: string; label: string }
+export interface Ctx { boot: any; reload: () =&gt; Promise&lt;void&gt;; range: Range; setRange: (r: Range) =&gt; void; tick: number; bump: () =&gt; void; nav: (p: string, arg?: any) =&gt; void; toast: (m: string, kind?: &#x27;ok&#x27; | &#x27;err&#x27;) =&gt; void; navArg: any }
+export const AppCtx = createContext&lt;Ctx&gt;(null as any)
+export const useApp = () =&gt; useContext(AppCtx)
+
+/** Lädt Daten über die API; lädt neu, wenn sich Abhängigkeiten oder der globale Zähler ändern */
+export function useData&lt;T = any&gt;(method: string, args: any, deps: any[] = []): { data: T | null; loading: boolean; error: string; reload: () =&gt; void } {
+  const { tick } = useApp()
+  const [s, set] = useState&lt;{ data: T | null; loading: boolean; error: string }&gt;({ data: null, loading: true, error: &#x27;&#x27; }), [n, setN] = useState(0)
+  useEffect(() =&gt; {
+    let live = true; set((p) =&gt; ({ ...p, loading: true }))
+    call&lt;T&gt;(method, args).then((d) =&gt; live &amp;&amp; set({ data: d, loading: false, error: &#x27;&#x27; })).catch((e) =&gt; live &amp;&amp; set({ data: null, loading: false, error: e.message + (e.code ? ` (${e.code})` : &#x27;&#x27;) }))
+    return () =&gt; { live = false }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [method, JSON.stringify(args), tick, n, ...deps])
+  return { ...s, reload: () =&gt; setN((x) =&gt; x + 1) }
+}
+export function Card({ title, right, children, pad = true, className = &#x27;&#x27; }: { title?: ReactNode; right?: ReactNode; children: ReactNode; pad?: boolean; className?: string }) {
+  return &lt;section className={&#x27;card &#x27; + className}&gt;{(title || right) &amp;&amp; &lt;header className=&quot;card-h&quot;&gt;&lt;h3&gt;{title}&lt;/h3&gt;&lt;div className=&quot;grow&quot; /&gt;{right}&lt;/header&gt;}&lt;div className={pad ? &#x27;card-b&#x27; : &#x27;&#x27;}&gt;{children}&lt;/div&gt;&lt;/section&gt;
+}
+export function Kpi({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: &#x27;pos&#x27; | &#x27;neg&#x27; | &#x27;warn&#x27; }) {
+  return &lt;div className=&quot;kpi&quot;&gt;&lt;small&gt;{label}&lt;/small&gt;&lt;b className={tone ?? &#x27;&#x27;}&gt;{value}&lt;/b&gt;{sub &amp;&amp; &lt;i&gt;{sub}&lt;/i&gt;}&lt;/div&gt;
+}
+export const Btn = ({ children, onClick, kind = &#x27;primary&#x27;, disabled, title, small }: { children: ReactNode; onClick?: () =&gt; void; kind?: &#x27;primary&#x27; | &#x27;ghost&#x27; | &#x27;danger&#x27; | &#x27;gold&#x27;; disabled?: boolean; title?: string; small?: boolean }) =&gt;
+  &lt;button className={`btn ${kind} ${small ? &#x27;sm&#x27; : &#x27;&#x27;}`} onClick={onClick} disabled={disabled} title={title}&gt;{children}&lt;/button&gt;
+export const Field = ({ label, children, hint, wide }: { label: string; children: ReactNode; hint?: string; wide?: boolean }) =&gt;
+  &lt;label className={&#x27;field&#x27; + (wide ? &#x27; wide&#x27; : &#x27;&#x27;)}&gt;&lt;span&gt;{label}&lt;/span&gt;{children}{hint &amp;&amp; &lt;em&gt;{hint}&lt;/em&gt;}&lt;/label&gt;
+export const Badge = ({ children, tone = &#x27;mute&#x27; }: { children: ReactNode; tone?: &#x27;pos&#x27; | &#x27;neg&#x27; | &#x27;warn&#x27; | &#x27;mute&#x27; | &#x27;ink&#x27; | &#x27;gold&#x27; }) =&gt; &lt;span className={&#x27;badge &#x27; + tone}&gt;{children}&lt;/span&gt;
+export const Empty = ({ children }: { children: ReactNode }) =&gt; &lt;div className=&quot;empty&quot;&gt;{children}&lt;/div&gt;
+export const Loading = () =&gt; &lt;div className=&quot;empty&quot;&gt;Lade …&lt;/div&gt;
+export function Tabs({ tabs, value, onChange }: { tabs: [string, string][]; value: string; onChange: (v: string) =&gt; void }) {
+  return &lt;div className=&quot;tabs&quot;&gt;{tabs.map(([k, l]) =&gt; &lt;button key={k} className={k === value ? &#x27;on&#x27; : &#x27;&#x27;} onClick={() =&gt; onChange(k)}&gt;{l}&lt;/button&gt;)}&lt;/div&gt;
+}
+export function Modal({ title, onClose, children, wide, footer }: { title: string; onClose: () =&gt; void; children: ReactNode; wide?: boolean; footer?: ReactNode }) {
+  useEffect(() =&gt; { const f = (e: KeyboardEvent) =&gt; e.key === &#x27;Escape&#x27; &amp;&amp; onClose(); window.addEventListener(&#x27;keydown&#x27;, f); return () =&gt; window.removeEventListener(&#x27;keydown&#x27;, f) }, [onClose])
+  return &lt;div className=&quot;modal-bg&quot; onMouseDown={(e) =&gt; e.target === e.currentTarget &amp;&amp; onClose()}&gt;&lt;div className={&#x27;modal&#x27; + (wide ? &#x27; wide&#x27; : &#x27;&#x27;)}&gt;&lt;header&gt;&lt;h3&gt;{title}&lt;/h3&gt;&lt;button className=&quot;x&quot; onClick={onClose}&gt;×&lt;/button&gt;&lt;/header&gt;&lt;div className=&quot;modal-b&quot;&gt;{children}&lt;/div&gt;{footer &amp;&amp; &lt;footer&gt;{footer}&lt;/footer&gt;}&lt;/div&gt;&lt;/div&gt;
+}
+export function useToast() {
+  const [t, set] = useState&lt;{ m: string; kind: string } | null&gt;(null), timer = useRef&lt;any&gt;(null)
+  const toast = useCallback((m: string, kind: &#x27;ok&#x27; | &#x27;err&#x27; = &#x27;ok&#x27;) =&gt; { set({ m, kind }); clearTimeout(timer.current); timer.current = setTimeout(() =&gt; set(null), kind === &#x27;err&#x27; ? 9000 : 3500) }, [])
+  return { toast, node: t ? &lt;div className={&#x27;toast &#x27; + t.kind} onClick={() =&gt; set(null)}&gt;{t.m}&lt;/div&gt; : null }
+}
+export function errMsg(e: any) { return e?.message ? `${e.message}${e.code ? ` [${e.code}]` : &#x27;&#x27;}${e.hint ? ` – ${e.hint}` : &#x27;&#x27;}` : String(e) }
+export function useAction() {
+  const { toast, bump } = useApp(), [busy, setBusy] = useState(false)
+  const run = useCallback(async &lt;T,&gt;(fn: () =&gt; Promise&lt;T&gt;, okMsg?: string, refresh = true): Promise&lt;T | undefined&gt; =&gt; {
+    setBusy(true)
+    try { const r = await fn(); if (okMsg) toast(okMsg); if (refresh) bump(); return r } catch (e) { toast(errMsg(e), &#x27;err&#x27;) } finally { setBusy(false) }
+  }, [toast, bump])
+  return { run, busy }
+}
+export function CatSelect({ value, onChange, boot, empty = &#x27;— keine —&#x27;, cls = &#x27;&#x27; }: { value?: string | null; onChange: (v: string | null) =&gt; void; boot: any; empty?: string; cls?: string }) {
+  const cats: any[] = boot.categories, tops = cats.filter((c) =&gt; !c.parentId)
+  return &lt;select className={cls} value={value ?? &#x27;&#x27;} onChange={(e) =&gt; onChange(e.target.value || null)}&gt;&lt;option value=&quot;&quot;&gt;{empty}&lt;/option&gt;{tops.map((t) =&gt; &lt;optgroup key={t.id} label={t.name}&gt;&lt;option value={t.id}&gt;{t.name} (allgemein)&lt;/option&gt;{cats.filter((c) =&gt; c.parentId === t.id).map((c) =&gt; &lt;option key={c.id} value={c.id}&gt;{c.name}&lt;/option&gt;)}&lt;/optgroup&gt;)}&lt;/select&gt;
+}
+export function AccSelect({ value, onChange, boot, all }: { value: string; onChange: (v: string) =&gt; void; boot: any; all?: string }) {
+  return &lt;select value={value} onChange={(e) =&gt; onChange(e.target.value)}&gt;{all !== undefined &amp;&amp; &lt;option value=&quot;&quot;&gt;{all}&lt;/option&gt;}{boot.accounts.filter((a: any) =&gt; !a.archived).map((a: any) =&gt; &lt;option key={a.id} value={a.id}&gt;{a.name}&lt;/option&gt;)}&lt;/select&gt;
+}
+export function Md({ text }: { text: string }) {
+  const inline = (s: string) =&gt; s.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((p, i) =&gt; p.startsWith(&#x27;**&#x27;) ? &lt;b key={i}&gt;{p.slice(2, -2)}&lt;/b&gt; : p.startsWith(&#x27;`&#x27;) ? &lt;code key={i}&gt;{p.slice(1, -1)}&lt;/code&gt; : p)
+  const blocks: ReactNode[] = []; let list: string[] = [], tbl: string[][] = []
+  const flush = () =&gt; { if (list.length) { blocks.push(&lt;ul key={blocks.length}&gt;{list.map((l, i) =&gt; &lt;li key={i}&gt;{inline(l)}&lt;/li&gt;)}&lt;/ul&gt;); list = [] } if (tbl.length) { blocks.push(&lt;table key={blocks.length} className=&quot;md&quot;&gt;&lt;tbody&gt;{tbl.map((r, i) =&gt; &lt;tr key={i}&gt;{r.map((c, j) =&gt; i === 0 ? &lt;th key={j}&gt;{inline(c)}&lt;/th&gt; : &lt;td key={j}&gt;{inline(c)}&lt;/td&gt;)}&lt;/tr&gt;)}&lt;/tbody&gt;&lt;/table&gt;); tbl = [] } }
+  for (const line of text.split(&#x27;\n&#x27;)) {
+    if (/^\s*[-*•]\s+/.test(line)) { if (tbl.length) flush(); list.push(line.replace(/^\s*[-*•]\s+/, &#x27;&#x27;)) }
+    else if (/^\s*\|.*\|\s*$/.test(line)) { if (list.length) flush(); if (!/^\s*\|[\s:|-]+\|\s*$/.test(line)) tbl.push(line.trim().slice(1, -1).split(&#x27;|&#x27;).map((c) =&gt; c.trim())) }
+    else { flush(); if (line.trim()) blocks.push(/^#{1,4}\s/.test(line) ? &lt;h4 key={blocks.length}&gt;{inline(line.replace(/^#+\s*/, &#x27;&#x27;))}&lt;/h4&gt; : &lt;p key={blocks.length}&gt;{inline(line)}&lt;/p&gt;) }
+  }
+  flush(); return &lt;div className=&quot;md&quot;&gt;{blocks}&lt;/div&gt;
+}
+</code></pre></body></html>

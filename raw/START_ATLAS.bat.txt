@@ -1,0 +1,12 @@
+@echo off
+set "T=%LOCALAPPDATA%\Programs\ATLAS\ATLAS.exe"
+if exist "%T%" (
+  start "" "%T%"
+  exit /b 0
+)
+if exist "%~dp0ATLAS\ATLAS.exe" (
+  start "" "%~dp0ATLAS\ATLAS.exe"
+  exit /b 0
+)
+echo ATLAS ist noch nicht installiert. Bitte zuerst INSTALL.bat ausfuehren.
+pause

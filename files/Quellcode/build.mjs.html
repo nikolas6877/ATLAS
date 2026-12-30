@@ -1,0 +1,17 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/build.mjs</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../index.html">Start</a> / Quellcode/build.mjs</p><h1>Quellcode/build.mjs</h1><p>2119 Bytes, SHA-256 c2f6e8dfe726af5d01168cf2e7be88341b92c6f83aba2640188c1d11c355c6ce</p><p><a href="../../raw/Quellcode/build.mjs.txt">Rohtext</a></p><pre><code>import * as esbuild from &#x27;esbuild&#x27;
+import * as fs from &#x27;node:fs&#x27;
+import * as path from &#x27;node:path&#x27;
+const root = process.cwd(), dist = path.join(root, &#x27;dist&#x27;), prod = !process.env.DEV
+fs.rmSync(dist, { recursive: true, force: true }); fs.mkdirSync(path.join(dist, &#x27;renderer&#x27;), { recursive: true }); fs.mkdirSync(path.join(dist, &#x27;assets&#x27;), { recursive: true }); fs.mkdirSync(path.join(dist, &#x27;fonts&#x27;), { recursive: true })
+const common = { bundle: true, logLevel: &#x27;warning&#x27;, minify: prod, sourcemap: false }
+await esbuild.build({ ...common, entryPoints: [&#x27;src/main/main.ts&#x27;], outfile: &#x27;dist/main.cjs&#x27;, platform: &#x27;node&#x27;, format: &#x27;cjs&#x27;, target: &#x27;node22&#x27;, external: [&#x27;electron&#x27;] })
+await esbuild.build({ ...common, entryPoints: [&#x27;src/main/preload.ts&#x27;], outfile: &#x27;dist/preload.cjs&#x27;, platform: &#x27;node&#x27;, format: &#x27;cjs&#x27;, target: &#x27;node22&#x27;, external: [&#x27;electron&#x27;] })
+await esbuild.build({ ...common, entryPoints: [&#x27;src/renderer/main.tsx&#x27;], outdir: &#x27;dist/renderer&#x27;, entryNames: &#x27;app&#x27;, platform: &#x27;browser&#x27;, format: &#x27;iife&#x27;, target: &#x27;chrome132&#x27;, jsx: &#x27;automatic&#x27;, loader: { &#x27;.woff2&#x27;: &#x27;file&#x27;, &#x27;.woff&#x27;: &#x27;file&#x27; }, assetNames: &#x27;fonts/[name]-[hash]&#x27;, define: { &#x27;process.env.NODE_ENV&#x27;: &#x27;&quot;production&quot;&#x27; } })
+for (const f of [&#x27;logo.png&#x27;, &#x27;logo_small.png&#x27;, &#x27;mark.png&#x27;, &#x27;icon.png&#x27;, &#x27;icon.ico&#x27;]) fs.copyFileSync(path.join(&#x27;assets&#x27;, f), path.join(dist, &#x27;assets&#x27;, f))
+for (const f of [&#x27;logo.png&#x27;, &#x27;mark.png&#x27;]) fs.copyFileSync(path.join(&#x27;assets&#x27;, f), path.join(dist, &#x27;renderer&#x27;, f))
+const fp = (p) =&gt; path.join(&#x27;node_modules/@fontsource&#x27;, p)
+fs.copyFileSync(fp(&#x27;ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2&#x27;), &#x27;dist/fonts/plex-400.woff2&#x27;); fs.copyFileSync(fp(&#x27;ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2&#x27;), &#x27;dist/fonts/plex-600.woff2&#x27;); fs.copyFileSync(fp(&#x27;source-serif-4/files/source-serif-4-latin-600-normal.woff2&#x27;), &#x27;dist/fonts/serif-600.woff2&#x27;)
+fs.copyFileSync(&#x27;src/renderer/index.html&#x27;, &#x27;dist/renderer/index.html&#x27;)
+fs.writeFileSync(&#x27;dist/package.json&#x27;, JSON.stringify({ name: &#x27;atlas&#x27;, productName: &#x27;ATLAS&#x27;, version: JSON.parse(fs.readFileSync(&#x27;package.json&#x27;, &#x27;utf8&#x27;)).version, main: &#x27;main.cjs&#x27; }))
+console.log(&#x27;build ok&#x27;)
+</code></pre></body></html>

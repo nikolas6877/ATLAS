@@ -1,0 +1,29 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/tests/ai.test.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../index.html">Start</a> / Quellcode/tests/ai.test.ts</p><h1>Quellcode/tests/ai.test.ts</h1><p>2583 Bytes, SHA-256 62636e308141f6a0a496fce8529fa268cc8391911bc50867b1ac791c3e0969c7</p><p><a href="../../../raw/Quellcode/tests/ai.test.ts.txt">Rohtext</a></p><pre><code>import { test } from &#x27;node:test&#x27;
+import assert from &#x27;node:assert/strict&#x27;
+import { chatTurn, runTool, TOOLS, digest } from &#x27;../src/main/ai.ts&#x27;
+import { buildDemo } from &#x27;../src/core/demo.ts&#x27;
+test(&#x27;Alle KI-Werkzeuge laufen auf den Demodaten und liefern kompakte JSON-Antworten&#x27;, () =&gt; {
+  const doc = buildDemo()
+  for (const t of TOOLS) {
+    const input: any = t.name === &#x27;compound&#x27; ? { pv: 1000, pmt: 100, rPa: 0.06, years: 10, target: 20000 } : t.name === &#x27;affordability&#x27; ? { amount_eur: 500, date: &#x27;2027-02-01&#x27; } : {}
+    const out = JSON.stringify(runTool(doc, t.name, input)); assert.ok(out.length &gt; 2 &amp;&amp; out.length &lt; 12000, `${t.name}: ${out.length}`)
+  }
+  assert.ok(digest(doc).length &lt; 1500)
+})
+test(&#x27;KI-Schleife (simuliert): Werkzeugaufruf, Antwort, Kontext bleibt klein, Nutzung wird gezählt&#x27;, async () =&gt; {
+  const doc = buildDemo(); doc.secrets.aiKeys.anthropic = &#x27;sk-test&#x27;; const bodies: any[] = []
+  let n = 0
+  const fakeFetch = (async (_u: string, init: any) =&gt; { bodies.push(JSON.parse(init.body)); n++
+    const j = n === 1 ? { stop_reason: &#x27;tool_use&#x27;, content: [{ type: &#x27;tool_use&#x27;, id: &#x27;t1&#x27;, name: &#x27;forecast_period&#x27;, input: {} }], usage: { input_tokens: 1500, output_tokens: 40, cache_creation_input_tokens: 1200 } } : { stop_reason: &#x27;end_turn&#x27;, content: [{ type: &#x27;text&#x27;, text: &#x27;Hochrechnung steht.&#x27; }], usage: { input_tokens: 1700, output_tokens: 30, cache_read_input_tokens: 1200 } }
+    return { ok: true, status: 200, text: async () =&gt; JSON.stringify(j) } }) as any
+  const chat = await chatTurn(doc, null, &#x27;Wie steht der Monat?&#x27;, { fetch: fakeFetch })
+  assert.equal(chat.messages.length, 2); assert.equal(chat.messages[1]!.text, &#x27;Hochrechnung steht.&#x27;); assert.equal(chat.messages[1]!.tools![0]!.name, &#x27;forecast_period&#x27;)
+  assert.equal(chat.messages[1]!.usage!.cacheRead, 1200)
+  for (let i = 0; i &lt; 12; i++) { n = 1; await chatTurn(doc, chat.id, &#x27;Frage &#x27; + i, { fetch: (async (_u: string, init: any) =&gt; { bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, text: async () =&gt; JSON.stringify({ stop_reason: &#x27;end_turn&#x27;, content: [{ type: &#x27;text&#x27;, text: &#x27;ok &#x27; + i }], usage: {} }) } }) as any }) }
+  const last = bodies[bodies.length - 1]; assert.ok(last.messages.length &lt;= doc.settings.ai.historyTurns * 2 + 1, &#x27;Verlauf wird begrenzt: &#x27; + last.messages.length)
+  assert.ok(last.system[0].cache_control &amp;&amp; last.tools[last.tools.length - 1].cache_control)
+  await assert.rejects(() =&gt; chatTurn(newKeyless(), null, &#x27;x&#x27;), (e: any) =&gt; e.code === &#x27;ATL-4001&#x27;)
+})
+import { newDoc } from &#x27;../src/core/finance.ts&#x27;
+const newKeyless = () =&gt; newDoc(&#x27;real&#x27;)
+</code></pre></body></html>

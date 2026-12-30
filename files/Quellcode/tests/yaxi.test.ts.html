@@ -1,0 +1,34 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/tests/yaxi.test.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../index.html">Start</a> / Quellcode/tests/yaxi.test.ts</p><h1>Quellcode/tests/yaxi.test.ts</h1><p>3154 Bytes, SHA-256 d85f9f86dad759944ccd327dedfa89a3dbb94176f8666b890995067709bc1705</p><p><a href="../../../raw/Quellcode/tests/yaxi.test.ts.txt">Rohtext</a></p><pre><code>import { test } from &#x27;node:test&#x27;
+import assert from &#x27;node:assert/strict&#x27;
+import jwt from &#x27;jsonwebtoken&#x27;
+import { runSync, mapError } from &#x27;../src/main/yaxi.ts&#x27;
+import { newDoc } from &#x27;../src/core/finance.ts&#x27;
+const SECRET = Buffer.from(&#x27;geheimes-testsecret&#x27;).toString(&#x27;base64&#x27;)
+const sign = (data: any) =&gt; jwt.sign({ data: { data } }, Buffer.from(SECRET, &#x27;base64&#x27;))
+function fakeClient(log: string[]) {
+  let polls = 0
+  return {
+    accounts: async () =&gt; ({ input: { context: &#x27;c1&#x27;, pollingDelaySecs: 0 } }),
+    confirmAccounts: async () =&gt; { polls++; return polls &lt; 2 ? { input: { context: &#x27;c1&#x27;, pollingDelaySecs: 0 } } : { jwt: sign([{ iban: &#x27;DE02100100100000000009&#x27;, currency: &#x27;EUR&#x27;, displayName: &#x27;Girokonto Test&#x27; }]), session: &#x27;s1&#x27;, connectionData: &#x27;cd1&#x27; } },
+    balances: async (o: any) =&gt; { log.push(&#x27;balances:&#x27; + (o.connectionData ?? &#x27;cred&#x27;)); return { jwt: sign({ balances: [{ account: { iban: &#x27;DE02100100100000000009&#x27; }, balances: [{ balanceType: &#x27;CLOSINGBOOKED&#x27;, amount: &#x27;1234.56&#x27;, currency: &#x27;EUR&#x27; }] }] }) } },
+    transactions: async (o: any) =&gt; { log.push(&#x27;tx:&#x27; + (o.connectionData ?? &#x27;cred&#x27;)); return { jwt: sign([{ bookingDate: &#x27;2026-10-01&#x27;, amount: { amount: &#x27;-12.50&#x27;, currency: &#x27;EUR&#x27; }, creditor: { name: &#x27;REWE Markt&#x27; }, remittanceInformation: [&#x27;Einkauf&#x27;], status: &#x27;BOOKED&#x27; }, { bookingDate: &#x27;2026-10-02&#x27;, amount: { amount: &#x27;-1.00&#x27; }, status: &#x27;PENDING&#x27; }, { bookingDate: &#x27;2026-09-30&#x27;, amount: { amount: &#x27;1850.00&#x27;, currency: &#x27;EUR&#x27; }, debtor: { name: &#x27;Arbeitgeber&#x27; }, remittanceInformation: [&#x27;Gehalt&#x27;], status: &#x27;BOOKED&#x27; }]) } },
+    respondAccounts: async () =&gt; ({ jwt: &#x27;x&#x27; })
+  }
+}
+test(&#x27;Bankabruf (simuliert): MFA-Schleife, Konto anlegen, Saldo, Umsätze, Doppelerkennung, nur gebuchte&#x27;, async () =&gt; {
+  const doc = newDoc(&#x27;real&#x27;); doc.secrets.yaxiKeyId = &#x27;kid&#x27;; doc.secrets.yaxiSecret = SECRET
+  doc.connections.push({ id: &#x27;c&#x27;, name: &#x27;Bank&#x27;, yaxiId: &#x27;y1&#x27;, displayName: &#x27;Testbank&#x27;, saveCredentials: true })
+  const log: string[] = [], notes: any[] = [], ui = { prompt: async () =&gt; &#x27;&#x27;, notice: (n: any) =&gt; notes.push(n), log: (m: string) =&gt; log.push(m), cancelled: () =&gt; false }
+  const s1 = await runSync(doc, &#x27;c&#x27;, { type: &#x27;since&#x27; }, ui, { userId: &#x27;u&#x27;, password: &#x27;p&#x27; }, fakeClient(log))
+  assert.equal(s1.newAccounts, 1); assert.equal(s1.accounts[0]!.added, 2); assert.equal(doc.balances[0]!.cents, 123456); assert.ok(notes.some((n) =&gt; n &amp;&amp; n.message))
+  assert.ok(log.includes(&#x27;balances:cd1&#x27;) &amp;&amp; log.includes(&#x27;tx:cd1&#x27;), &#x27;Sitzung wird wiederverwendet&#x27;)
+  assert.equal(doc.transactions.filter((t) =&gt; t.kind === &#x27;expense&#x27;).length, 1); assert.equal(doc.accounts[0]!.needsSetup, true)
+  const s2 = await runSync(doc, &#x27;c&#x27;, { type: &#x27;since&#x27; }, ui, { userId: &#x27;u&#x27;, password: &#x27;p&#x27; }, fakeClient([]))
+  assert.equal(s2.accounts[0]!.added, 0); assert.equal(s2.accounts[0]!.skipped, 2); assert.equal(doc.transactions.length, 2)
+})
+test(&#x27;Fehlerzuordnung&#x27;, () =&gt; {
+  class InvalidCredentialsException extends Error {}
+  assert.equal(mapError(new InvalidCredentialsException(&#x27;Invalid credentials:&#x27;)).code, &#x27;ATL-3101&#x27;)
+  assert.equal(mapError(new Error(&#x27;fetch failed&#x27;)).code, &#x27;ATL-3104&#x27;); assert.equal(mapError(new Error(&#x27;komisch&#x27;)).code, &#x27;ATL-3106&#x27;)
+})
+</code></pre></body></html>

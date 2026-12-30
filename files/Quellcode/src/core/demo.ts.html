@@ -1,0 +1,76 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/demo.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/demo.ts</p><h1>Quellcode/src/core/demo.ts</h1><p>8656 Bytes, SHA-256 d2515f4c2f324aa6d3f7986fd8a0e4437fd9d8cca010757638297628b21d1fac</p><p><a href="../../../../raw/Quellcode/src/core/demo.ts.txt">Rohtext</a></p><pre><code>import type { Doc, Tx } from &#x27;../shared/types&#x27;
+import { mulberry32, gaussian } from &#x27;./finmath&#x27;
+import { commitImport, newDoc, uid, detectTransfers } from &#x27;./finance&#x27;
+import { ParsedRow } from &#x27;./importers&#x27;
+import { addDays, addMonths, daysInMonth, diffDays, toISO, weekday, todayISO } from &#x27;./dates&#x27;
+
+/** Erfundene Beispieldaten (keine echten Personen/Händlerdaten): 20 Monate, vier Konten, Depot mit Käufen und Dividenden */
+export function buildDemo(today = todayISO()): Doc {
+  const doc = newDoc(&#x27;demo&#x27;), rnd = mulberry32(2026)
+  const mk = (name: string, role: any, type: any, iban: string) =&gt; { const a = { id: uid(), name, role, type, iban, currency: &#x27;EUR&#x27;, createdAt: new Date().toISOString() }; doc.accounts.push(a as any); return a.id }
+  const dist = mk(&#x27;Hauptkonto (Verteilung)&#x27;, &#x27;distribution&#x27;, &#x27;checking&#x27;, &#x27;DE02100100100000000001&#x27;), cons = mk(&#x27;Konsumkonto&#x27;, &#x27;consumption&#x27;, &#x27;checking&#x27;, &#x27;DE02100100100000000002&#x27;)
+  const inv = mk(&#x27;Depot&#x27;, &#x27;investment&#x27;, &#x27;broker&#x27;, &#x27;DE02100100100000000003&#x27;), res = mk(&#x27;Reservekonto&#x27;, &#x27;reserve&#x27;, &#x27;savings&#x27;, &#x27;DE02100100100000000004&#x27;)
+  const start = addMonths(today.slice(0, 7) + &#x27;-01&#x27;, -19)
+  const rows: Record&lt;string, ParsedRow[]&gt; = { [dist]: [], [cons]: [], [inv]: [], [res]: [] }
+  const push = (acc: string, p: Partial&lt;ParsedRow&gt; &amp; { date: string; cents: number; counterparty: string }) =&gt; rows[acc]!.push({ purpose: &#x27;&#x27;, raw: &#x27;&#x27;, ...p } as ParsedRow)
+  const shops: [string, number, number][] = [[&#x27;REWE Markt&#x27;, 1800, 0.35], [&#x27;ALDI SÜD&#x27;, 2100, 0.2], [&#x27;LIDL&#x27;, 1700, 0.12], [&#x27;dm drogerie markt&#x27;, 1400, 0.05], [&#x27;Bäckerei Sonnenschein&#x27;, 450, 0.1], [&#x27;Lieferando&#x27;, 2300, 0.06], [&#x27;Café am Markt&#x27;, 520, 0.05], [&#x27;Deutsche Bahn&#x27;, 2900, 0.03], [&#x27;Shell Tankstelle&#x27;, 5200, 0.03], [&#x27;Zalando&#x27;, 4500, 0.02], [&#x27;Amazon&#x27;, 3200, 0.04], [&#x27;Steam Games&#x27;, 1500, 0.02], [&#x27;Kino Capitol&#x27;, 1400, 0.015]]
+  const draw = () =&gt; { let r = rnd(), acc = 0; for (const s of shops) { acc += s[2]; if (r &lt;= acc) return s } return shops[0]! }
+  let d = start
+  const income0 = 185000
+  for (let mIdx = 0; mIdx &lt; 20; mIdx++) {
+    const ms = addMonths(start, mIdx), y = +ms.slice(0, 4), m = +ms.slice(5, 7), dim = daysInMonth(y, m)
+    const raise = mIdx &gt;= 12 ? 1.18 : 1
+    const salary = Math.round(income0 * raise / 100) * 100
+    if (ms &gt; today) break
+    push(dist, { date: toISO(y, m, 1), cents: salary, counterparty: &#x27;Beispiel Arbeitgeber GmbH&#x27;, purpose: &#x27;Gehalt&#x27; })
+    if (rnd() &gt; 0.35) push(dist, { date: toISO(y, m, 15), cents: 12000, counterparty: &#x27;Familie Beispiel&#x27;, purpose: &#x27;Taschengeld&#x27; })
+    const consAmt = Math.round(salary * (mIdx &gt;= 12 ? 0.5 : 0.55) / 100) * 100, invAmt = Math.round(salary * (mIdx &gt;= 12 ? 0.3 : 0.25) / 100) * 100, resAmt = Math.round(salary * 0.1 / 100) * 100
+    const tx = (date: string, acc: string, to: string, cents: number, ibanTo: string, ibanFrom: string, label: string) =&gt; { push(dist, { date, cents: -cents, counterparty: label, counterIban: ibanTo, purpose: &#x27;Umbuchung&#x27; }); push(acc, { date: addDays(date, 1), cents, counterparty: &#x27;Hauptkonto&#x27;, counterIban: ibanFrom, purpose: &#x27;Umbuchung&#x27; }) }
+    tx(toISO(y, m, 2), cons, &#x27;&#x27;, consAmt, &#x27;DE02100100100000000002&#x27;, &#x27;DE02100100100000000001&#x27;, &#x27;Konsumkonto&#x27;)
+    if (mIdx % 3 !== 2) tx(toISO(y, m, 3), inv, &#x27;&#x27;, invAmt, &#x27;DE02100100100000000003&#x27;, &#x27;DE02100100100000000001&#x27;, &#x27;Depot&#x27;); else tx(toISO(y, m, 3), inv, &#x27;&#x27;, Math.round(invAmt * 0.5), &#x27;DE02100100100000000003&#x27;, &#x27;DE02100100100000000001&#x27;, &#x27;Depot&#x27;)
+    tx(toISO(y, m, 4), res, &#x27;&#x27;, resAmt, &#x27;DE02100100100000000004&#x27;, &#x27;DE02100100100000000001&#x27;, &#x27;Reservekonto&#x27;)
+    push(cons, { date: toISO(y, m, 5), cents: -52000, counterparty: &#x27;Hausverwaltung Beispiel&#x27;, purpose: &#x27;Miete&#x27; })
+    push(cons, { date: toISO(y, m, 8), cents: -1299 - (mIdx &gt; 11 ? 200 : 0), counterparty: &#x27;Netflix&#x27;, purpose: &#x27;Abo&#x27; })
+    push(cons, { date: toISO(y, m, 9), cents: -999, counterparty: &#x27;Spotify&#x27;, purpose: &#x27;Abo&#x27; })
+    push(cons, { date: toISO(y, m, 12), cents: -2499, counterparty: &#x27;Telekom Mobilfunk&#x27;, purpose: &#x27;Handy&#x27; })
+    for (let day = 1; day &lt;= dim; day++) {
+      const dt = toISO(y, m, day); if (dt &gt; today) break
+      const wd = weekday(dt), n = wd &gt;= 4 ? (rnd() &lt; 0.7 ? 2 : 1) : (rnd() &lt; 0.55 ? 1 : 0)
+      for (let k = 0; k &lt; n; k++) { const s = draw(), amt = Math.max(120, Math.round(s[1] * 0.52 * Math.exp(0.35 * gaussian(rnd)) * (wd &gt;= 5 ? 1.2 : 1))); push(cons, { date: dt, cents: -amt, counterparty: s[0], purpose: &#x27;Kartenzahlung&#x27; }) }
+    }
+    void d
+  }
+  for (const id of [dist, cons, res]) commitImport(doc, id, rows[id]!.filter((r) =&gt; r.date &lt;= today), { source: &#x27;csv&#x27;, filename: &#x27;demo&#x27; })
+  // Depot: zwei Fonds, monatliche Käufe, Kurspfade, Dividende, Gratis-Zugang
+  const etfs = [{ isin: &#x27;IE00DEMO0001&#x27;, name: &#x27;Beispiel Welt-ETF&#x27;, p0: 80, mu: 0.007, sd: 0.04 }, { isin: &#x27;IE00DEMO0002&#x27;, name: &#x27;Beispiel Schwellenländer-ETF&#x27;, p0: 30, mu: 0.004, sd: 0.055 }]
+  const price: Record&lt;string, number&gt; = {}; for (const e of etfs) price[e.isin] = e.p0
+  const dep: ParsedRow[] = []
+  for (let mIdx = 0; mIdx &lt; 20; mIdx++) {
+    const ms = addMonths(start, mIdx); if (ms &gt; today) break
+    for (const e of etfs) price[e.isin] = price[e.isin]! * Math.exp(e.mu + e.sd * gaussian(rnd))
+    const base = toISO(+ms.slice(0, 4), +ms.slice(5, 7), 10)
+    dep.push({ date: base, cents: 0, counterparty: &#x27;Beispiel Bank&#x27;, purpose: &#x27;Einzahlung&#x27;, kind: &#x27;transfer&#x27;, raw: &#x27;&#x27;, extId: &#x27;demo-in-&#x27; + mIdx } as any)
+    const salary = 185000 * (mIdx &gt;= 12 ? 1.18 : 1), invAmt = Math.round(salary * (mIdx &gt;= 12 ? 0.3 : 0.25) / 100) * 100 * (mIdx % 3 === 2 ? 0.5 : 1)
+    dep[dep.length - 1] = { date: addDays(base, -6), cents: Math.round(invAmt), counterparty: &#x27;Hauptkonto&#x27;, counterIban: &#x27;DE02100100100000000001&#x27;, purpose: &#x27;Einzahlung&#x27;, kind: &#x27;transfer&#x27;, raw: &#x27;&#x27;, extId: &#x27;demo-in-&#x27; + mIdx } as any
+    let i = 0
+    for (const e of etfs) { const amt = Math.round(invAmt * (i === 0 ? 0.7 : 0.3)); const sh = Math.round((amt / 100 / price[e.isin]!) * 1e6) / 1e6; dep.push({ date: addDays(base, 1 + i), cents: -Math.round(sh * price[e.isin]! * 100), feeCents: -100, counterparty: e.name, purpose: &#x27;Kauf&#x27;, kind: &#x27;trade&#x27;, sec: { isin: e.isin, name: e.name, shares: sh, price: Math.round(price[e.isin]! * 1000) / 1000, type: &#x27;buy&#x27;, assetClass: &#x27;FUND&#x27; }, raw: &#x27;&#x27;, extId: `demo-b-${mIdx}-${i}` } as any); i++ }
+    if (mIdx % 6 === 5) dep.push({ date: addDays(base, 12), cents: 1240, counterparty: etfs[0]!.name, purpose: &#x27;Dividende&#x27;, kind: &#x27;dividend&#x27;, sec: { isin: etfs[0]!.isin, name: etfs[0]!.name, shares: 0, type: &#x27;dividend&#x27; }, raw: &#x27;&#x27;, extId: `demo-d-${mIdx}` } as any)
+  }
+  commitImport(doc, inv, dep.filter((r) =&gt; r.date &lt;= today), { source: &#x27;csv&#x27;, filename: &#x27;demo-depot&#x27; })
+  const lastP = Object.fromEntries(etfs.map((e) =&gt; [e.isin, price[e.isin]!]))
+  for (const e of etfs) doc.valuations.push({ id: uid(), date: today, isin: e.isin, price: Math.round(lastP[e.isin]! * 1000) / 1000 })
+  // Salden (aus Umsätzen abgeleitet + Startbestände)
+  const startBal: Record&lt;string, number&gt; = { [dist]: 120000, [cons]: 45000, [res]: 300000 }
+  for (const id of [dist, cons, res]) { const sumNet = doc.transactions.filter((t) =&gt; t.accountId === id).reduce((s, t) =&gt; s + t.amountCents, 0); doc.balances.push({ id: uid(), accountId: id, date: today, cents: startBal[id]! + sumNet, source: &#x27;manual&#x27; }) }
+  doc.balances.push({ id: uid(), accountId: inv, date: today, cents: 8000, source: &#x27;manual&#x27; })
+  // Pläne (Version 1 gilt bis zur Gehaltserhöhung, Version 2 danach), Epochen
+  const v2 = addMonths(start, 12).slice(0, 7) + &#x27;-01&#x27;
+  const lim = (pcts: Record&lt;string, number&gt;) =&gt; Object.entries(pcts).map(([categoryId, pct]) =&gt; ({ categoryId, pct }))
+  doc.plans.push({ id: uid(), name: &#x27;Plan Ausbildung&#x27;, validFrom: start, baseMode: &#x27;avg3&#x27;, reserveTargetMonths: 3, distribution: [{ accountId: cons, pct: 55 }, { accountId: inv, pct: 25 }, { accountId: res, pct: 10 }], limits: lim({ c_wohnen: 28, c_lebensmittel: 13, c_essen: 5, c_mobilitaet: 3, c_freizeit: 3, c_shopping: 3, c_abos: 3 }) })
+  doc.plans.push({ id: uid(), name: &#x27;Plan Berufsstart&#x27;, validFrom: v2, baseMode: &#x27;avg3&#x27;, reserveTargetMonths: 6, distribution: [{ accountId: cons, pct: 50 }, { accountId: inv, pct: 30 }, { accountId: res, pct: 10 }], limits: lim({ c_wohnen: 25, c_lebensmittel: 11, c_essen: 5, c_mobilitaet: 3, c_freizeit: 3, c_shopping: 3, c_abos: 3 }) })
+  doc.epochs.push({ id: uid(), name: &#x27;Ausbildung&#x27;, from: start, to: addDays(v2, -1) }, { id: uid(), name: &#x27;Berufsstart&#x27;, from: v2, to: today })
+  doc.events.push({ id: uid(), name: &#x27;Urlaub&#x27;, cents: 90000, date: addMonths(today, 3), kind: &#x27;expense&#x27; }, { id: uid(), name: &#x27;Laptop&#x27;, cents: 150000, date: addMonths(today, 7), kind: &#x27;expense&#x27; })
+  void diffDays; void detectTransfers
+  return doc
+}
+</code></pre></body></html>

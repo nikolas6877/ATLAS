@@ -1,0 +1,44 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/tests/finmath.test.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../index.html">Start</a> / Quellcode/tests/finmath.test.ts</p><h1>Quellcode/tests/finmath.test.ts</h1><p>3100 Bytes, SHA-256 48d1bff94486259ce150837207de1cecc2e5b915043b5bd112271a0c1e443aab</p><p><a href="../../../raw/Quellcode/tests/finmath.test.ts.txt">Rohtext</a></p><pre><code>import { test } from &#x27;node:test&#x27;
+import assert from &#x27;node:assert/strict&#x27;
+import { futureValue, monthlyRate, annuityFactor, requiredPmt, monthsToTarget, deterministicPath, xirr, monteCarlo } from &#x27;../src/core/finmath.ts&#x27;
+const close = (a: number, b: number, eps = 1e-6) =&gt; assert.ok(Math.abs(a - b) &lt; eps, `${a} != ${b}`)
+
+test(&#x27;monatlicher Effektivzins&#x27;, () =&gt; { close(monthlyRate(0.07), Math.pow(1.07, 1 / 12) - 1, 1e-15); close(Math.pow(1 + monthlyRate(0.09), 12), 1.09, 1e-12) })
+test(&#x27;Rentenendwertfaktor und Sonderfall i=0&#x27;, () =&gt; { close(annuityFactor(12, 0), 12); close(annuityFactor(120, 0.005), (Math.pow(1.005, 120) - 1) / 0.005, 1e-9) })
+test(&#x27;FV nachschüssig == Monatsschleife&#x27;, () =&gt; {
+  const p = { pv: 10000, pmt: 300, rPa: 0.07, months: 120 }
+  close(futureValue({ ...p, timing: &#x27;end&#x27; }), deterministicPath({ ...p, timing: &#x27;end&#x27; })[120]!.value, 1e-6)
+})
+test(&#x27;FV vorschüssig == Monatsschleife; Differenz = PMT·i·A(n,i)&#x27;, () =&gt; {
+  const p = { pv: 5000, pmt: 250, rPa: 0.09, months: 96 }
+  close(futureValue({ ...p, timing: &#x27;begin&#x27; }), deterministicPath({ ...p, timing: &#x27;begin&#x27; })[96]!.value, 1e-6)
+  const i = monthlyRate(0.09)
+  close(futureValue({ ...p, timing: &#x27;begin&#x27; }) - futureValue({ ...p, timing: &#x27;end&#x27; }), 250 * i * annuityFactor(96, i), 1e-6)
+})
+test(&#x27;0 % Rendite: FV = PV + PMT·n&#x27;, () =&gt; { close(futureValue({ pv: 1000, pmt: 100, rPa: 0, months: 24 }), 3400); close(futureValue({ pv: 1000, pmt: 100, rPa: 0, months: 24, timing: &#x27;begin&#x27; }), 3400) })
+test(&#x27;Rückwärtsrechnung: requiredPmt und monthsToTarget sind Umkehrfunktionen&#x27;, () =&gt; {
+  const target = 50000, pv = 4000, rPa = 0.06, months = 84
+  for (const timing of [&#x27;end&#x27;, &#x27;begin&#x27;] as const) {
+    const pmt = requiredPmt({ target, pv, rPa, months, timing })
+    close(futureValue({ pv, pmt, rPa, months, timing }), target, 1e-5)
+    close(monthsToTarget({ target, pv, pmt, rPa, timing })!, months, 1e-6)
+  }
+  close(monthsToTarget({ target: 1000, pv: 0, pmt: 100, rPa: 0 })!, 10)
+  assert.equal(monthsToTarget({ target: 1000, pv: 0, pmt: 0, rPa: 0.05 }), null)
+})
+test(&#x27;XIRR: 1000 € → 1100 € nach 365 Tagen = 10 %&#x27;, () =&gt; { close(xirr([{ date: &#x27;2025-01-01&#x27;, amount: -1000 }, { date: &#x27;2026-01-01&#x27;, amount: 1100 }])!, 0.1, 1e-9) })
+test(&#x27;Monte Carlo: Mittelwert = FV-Formel, Median darunter, Perzentile geordnet&#x27;, () =&gt; {
+  const p = { pv: 10000, pmt: 300, rPa: 0.07, sigmaPa: 0.15, months: 120 }
+  const r = monteCarlo({ ...p, paths: 6000, seed: 7, target: 60000 })
+  const fv = futureValue(p)
+  assert.ok(Math.abs(r.final.mean / fv - 1) &lt; 0.025, `mean ${r.final.mean} vs ${fv}`)
+  assert.ok(r.final.p50 &lt; r.final.mean)
+  assert.ok(r.final.p05 &lt; r.final.p25 &amp;&amp; r.final.p25 &lt; r.final.p50 &amp;&amp; r.final.p50 &lt; r.final.p75 &amp;&amp; r.final.p75 &lt; r.final.p95)
+  assert.ok(r.probTargetAtEnd! &gt; 0 &amp;&amp; r.probTargetAtEnd! &lt; 1)
+  close(r.deterministic[120]!, fv, 1e-6)
+})
+test(&#x27;Monte Carlo ohne Schwankung = deterministisch&#x27;, () =&gt; {
+  const r = monteCarlo({ pv: 1000, pmt: 100, rPa: 0.05, sigmaPa: 0, months: 36, paths: 50, seed: 1 })
+  close(r.final.p50, futureValue({ pv: 1000, pmt: 100, rPa: 0.05, months: 36 }), 0.05)
+})
+</code></pre></body></html>

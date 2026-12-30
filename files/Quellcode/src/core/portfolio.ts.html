@@ -1,0 +1,116 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/portfolio.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/portfolio.ts</p><h1>Quellcode/src/core/portfolio.ts</h1><p>9792 Bytes, SHA-256 2653254c7022643be1d1b7973e8ddbef091dc2e68f916a217f8f329b7ddb5f9e</p><p><a href="../../../../raw/Quellcode/src/core/portfolio.ts.txt">Rohtext</a></p><pre><code>import type { Doc, Tx } from &#x27;../shared/types&#x27;
+import { diffDays, todayISO, addDays } from &#x27;./dates&#x27;
+import { xirr } from &#x27;./finmath&#x27;
+
+export interface PriceAnchor { date: string; price: number; src: &#x27;trade&#x27; | &#x27;valuation&#x27; | &#x27;total&#x27; }
+export interface Lot { shares: number; costCents: number; date: string }
+export interface PosState { isin: string; shares: number; lots: Lot[]; realizedCents: number; dividendsCents: number; feesCents: number; taxCents: number; investedCents: number; proceedsCents: number }
+
+const secTxs = (doc: Doc, accountId?: string): Tx[] =&gt; doc.transactions.filter((t) =&gt; t.sec &amp;&amp; t.sec.isin &amp;&amp; (!accountId || t.accountId === accountId) &amp;&amp; (t.sec.type === &#x27;buy&#x27; || t.sec.type === &#x27;sell&#x27; || t.sec.type === &#x27;receipt&#x27; || t.sec.type === &#x27;dividend&#x27;)).sort((a, b) =&gt; (a.date + (a.ts ?? &#x27;&#x27;) &lt; b.date + (b.ts ?? &#x27;&#x27;) ? -1 : 1))
+
+/** FIFO-Ledger bis einschließlich `upTo`. Einstand enthält Kaufgebühren; Gratis-Zugänge haben Einstand 0. */
+export function ledger(doc: Doc, upTo?: string, accountId?: string): Map&lt;string, PosState&gt; {
+  const pos = new Map&lt;string, PosState&gt;()
+  const get = (isin: string) =&gt; { let p = pos.get(isin); if (!p) { p = { isin, shares: 0, lots: [], realizedCents: 0, dividendsCents: 0, feesCents: 0, taxCents: 0, investedCents: 0, proceedsCents: 0 }; pos.set(isin, p) } return p }
+  for (const t of secTxs(doc, accountId)) {
+    if (upTo &amp;&amp; t.date &gt; upTo) break
+    const s = t.sec!, p = get(s.isin)
+    if (s.type === &#x27;buy&#x27; || s.type === &#x27;receipt&#x27;) {
+      const cost = s.type === &#x27;buy&#x27; ? -(t.amountCents + (t.feeCents ?? 0)) : 0
+      p.lots.push({ shares: s.shares, costCents: cost, date: t.date }); p.shares += s.shares; p.investedCents += cost; p.feesCents += -(t.feeCents ?? 0)
+    } else if (s.type === &#x27;sell&#x27;) {
+      let toSell = -s.shares, costUsed = 0
+      while (toSell &gt; 1e-9 &amp;&amp; p.lots.length) {
+        const lot = p.lots[0]!
+        if (lot.shares &lt;= toSell + 1e-9) { costUsed += lot.costCents; toSell -= lot.shares; p.lots.shift() }
+        else { const part = lot.costCents * (toSell / lot.shares); costUsed += part; lot.costCents -= part; lot.shares -= toSell; toSell = 0 }
+      }
+      const proceeds = t.amountCents + (t.feeCents ?? 0)
+      p.realizedCents += proceeds - costUsed; p.proceedsCents += proceeds; p.shares += s.shares
+      p.feesCents += -(t.feeCents ?? 0); p.taxCents += -(t.taxCents ?? 0)
+    } else if (s.type === &#x27;dividend&#x27;) { p.dividendsCents += t.amountCents + (t.taxCents ?? 0) }
+  }
+  for (const p of pos.values()) if (Math.abs(p.shares) &lt; 1e-8) p.shares = 0
+  return pos
+}
+
+/** Kurs-Stützpunkte je ISIN aus Käufen/Verkäufen und eigenen Bewertungen; Gesamtbewertungen werden anteilig auf Einzelkurse verteilt. */
+export function buildAnchors(doc: Doc): Map&lt;string, PriceAnchor[]&gt; {
+  const m = new Map&lt;string, PriceAnchor[]&gt;()
+  const push = (isin: string, a: PriceAnchor) =&gt; { if (!m.has(isin)) m.set(isin, []); m.get(isin)!.push(a) }
+  for (const t of secTxs(doc)) if ((t.sec!.type === &#x27;buy&#x27; || t.sec!.type === &#x27;sell&#x27;) &amp;&amp; t.sec!.price &amp;&amp; t.sec!.price &gt; 0) push(t.sec!.isin, { date: t.date, price: t.sec!.price, src: &#x27;trade&#x27; })
+  for (const v of doc.valuations) {
+    if (v.isin === &#x27;TOTAL&#x27;) continue
+    if (v.price &amp;&amp; v.price &gt; 0) push(v.isin, { date: v.date, price: v.price, src: &#x27;valuation&#x27; })
+    else if (v.valueCents != null) { const sh = ledger(doc, v.date).get(v.isin)?.shares ?? 0; if (sh &gt; 0) push(v.isin, { date: v.date, price: v.valueCents / 100 / sh, src: &#x27;valuation&#x27; }) }
+  }
+  for (const l of m.values()) l.sort((a, b) =&gt; (a.date &lt; b.date ? -1 : 1))
+  for (const v of doc.valuations.filter((x) =&gt; x.isin === &#x27;TOTAL&#x27; &amp;&amp; x.valueCents != null).sort((a, b) =&gt; (a.date &lt; b.date ? -1 : 1))) {
+    const L = ledger(doc, v.date); let sum = 0; const parts: [string, number, number][] = []
+    for (const p of L.values()) if (p.shares &gt; 0) { const pr = priceFrom(m, p.isin, v.date)?.price; if (pr) { sum += pr * p.shares; parts.push([p.isin, pr, p.shares]) } }
+    if (sum &gt; 0) { const f = (v.valueCents! / 100) / sum; for (const [isin, pr] of parts) push(isin, { date: v.date, price: pr * f, src: &#x27;total&#x27; }) }
+  }
+  for (const l of m.values()) l.sort((a, b) =&gt; (a.date &lt; b.date ? -1 : 1))
+  return m
+}
+export interface PriceInfo { price: number; quality: &#x27;exact&#x27; | &#x27;interpolated&#x27; | &#x27;before&#x27; | &#x27;stale&#x27;; ageDays: number }
+export function priceFrom(anchors: Map&lt;string, PriceAnchor[]&gt;, isin: string, date: string): PriceInfo | null {
+  const l = anchors.get(isin); if (!l?.length) return null
+  if (date &lt;= l[0]!.date) return { price: l[0]!.price, quality: date === l[0]!.date ? &#x27;exact&#x27; : &#x27;before&#x27;, ageDays: diffDays(l[0]!.date, date) }
+  const last = l[l.length - 1]!
+  if (date &gt;= last.date) return { price: last.price, quality: date === last.date ? &#x27;exact&#x27; : &#x27;stale&#x27;, ageDays: diffDays(date, last.date) }
+  let lo = 0, hi = l.length - 1
+  while (hi - lo &gt; 1) { const mid = (lo + hi) &gt;&gt; 1; if (l[mid]!.date &lt;= date) lo = mid; else hi = mid }
+  const a = l[lo]!, b = l[hi]!
+  if (a.date === date) return { price: a.price, quality: &#x27;exact&#x27;, ageDays: 0 }
+  const w = diffDays(date, a.date) / diffDays(b.date, a.date)
+  const price = a.price * Math.pow(b.price / a.price, w) // gleichmäßiges (geometrisches) Wachstum zwischen zwei bekannten Kursen
+  return { price, quality: Math.min(diffDays(date, a.date), diffDays(b.date, date)) &lt;= 3 ? &#x27;exact&#x27; : &#x27;interpolated&#x27;, ageDays: Math.min(diffDays(date, a.date), diffDays(b.date, date)) }
+}
+export interface HoldingRow { isin: string; name: string; shares: number; avgCostCents: number; costCents: number; price: number | null; priceDate: string | null; quality: string; ageDays: number; valueCents: number | null; plCents: number | null; plPct: number | null; realizedCents: number; dividendsCents: number; feesCents: number; weight: number; assetClass: string }
+export function holdings(doc: Doc, asOf = todayISO(), accountId?: string): HoldingRow[] {
+  const L = ledger(doc, asOf, accountId), A = buildAnchors(doc), rows: HoldingRow[] = []
+  let total = 0
+  for (const p of L.values()) {
+    const cost = p.lots.reduce((s, l) =&gt; s + l.costCents, 0), pi = priceFrom(A, p.isin, asOf)
+    const value = p.shares &gt; 0 &amp;&amp; pi ? Math.round(p.shares * pi.price * 100) : null
+    const sec = doc.securities.find((s) =&gt; s.isin === p.isin)
+    if (p.shares &gt; 0 &amp;&amp; value != null) total += value
+    rows.push({ isin: p.isin, name: sec?.name ?? p.isin, shares: p.shares, avgCostCents: p.shares &gt; 0 ? Math.round(cost / p.shares) : 0, costCents: Math.round(cost), price: pi?.price ?? null, priceDate: pi ? (addDays(asOf, pi.quality === &#x27;stale&#x27; ? -pi.ageDays : 0)) : null, quality: pi?.quality ?? &#x27;none&#x27;, ageDays: pi?.ageDays ?? 0, valueCents: value, plCents: value != null &amp;&amp; p.shares &gt; 0 ? value - Math.round(cost) : null, plPct: value != null &amp;&amp; cost &gt; 0 ? (value - cost) / cost : null, realizedCents: Math.round(p.realizedCents), dividendsCents: p.dividendsCents, feesCents: p.feesCents, weight: 0, assetClass: sec?.assetClass ?? &#x27;&#x27; })
+  }
+  for (const r of rows) r.weight = total &gt; 0 &amp;&amp; r.valueCents &amp;&amp; r.shares &gt; 0 ? r.valueCents / total : 0
+  return rows.sort((a, b) =&gt; (b.valueCents ?? 0) - (a.valueCents ?? 0))
+}
+export function depotValueAt(doc: Doc, date: string, A?: Map&lt;string, PriceAnchor[]&gt;, accountId?: string): { valueCents: number; exactShare: number } {
+  const L = ledger(doc, date, accountId), anchors = A ?? buildAnchors(doc)
+  let v = 0, exact = 0
+  for (const p of L.values()) if (p.shares &gt; 0) { const pi = priceFrom(anchors, p.isin, date); if (!pi) continue; const x = p.shares * pi.price * 100; v += x; if (pi.quality === &#x27;exact&#x27;) exact += x }
+  return { valueCents: Math.round(v), exactShare: v &gt; 0 ? exact / v : 1 }
+}
+/** Verlauf des Depotwerts mit Genauigkeitskennzeichnung */
+export function depotSeries(doc: Doc, dates: string[], accountId?: string) {
+  const A = buildAnchors(doc)
+  return dates.map((d) =&gt; { const r = depotValueAt(doc, d, A, accountId); return { date: d, valueCents: r.valueCents, exactShare: r.exactShare } })
+}
+/** Rendite (XIRR) des Wertpapierbestands: Käufe/Verkäufe/Dividenden als Zahlungen, Endwert zum letzten bekannten Datenstand */
+export function performance(doc: Doc, accountId?: string) {
+  const txs = secTxs(doc, accountId)
+  if (!txs.length) return null
+  const lastTx = txs[txs.length - 1]!.date
+  const lastVal = doc.valuations.reduce((m, v) =&gt; (v.date &gt; m ? v.date : m), &#x27;&#x27;)
+  const asOf = lastVal &gt; lastTx ? lastVal : lastTx
+  const flows: { date: string; amount: number }[] = [], A = buildAnchors(doc)
+  let invested = 0, withdrawn = 0, divs = 0, gift = 0
+  for (const t of txs) {
+    const s = t.sec!
+    if (s.type === &#x27;buy&#x27;) { const c = t.amountCents + (t.feeCents ?? 0); flows.push({ date: t.date, amount: c / 100 }); invested += -c }
+    else if (s.type === &#x27;sell&#x27;) { const c = t.amountCents + (t.feeCents ?? 0) + (t.taxCents ?? 0); flows.push({ date: t.date, amount: c / 100 }); withdrawn += c }
+    else if (s.type === &#x27;dividend&#x27;) { const c = t.amountCents + (t.taxCents ?? 0); flows.push({ date: t.date, amount: c / 100 }); divs += c }
+    else if (s.type === &#x27;receipt&#x27;) { const pr = priceFrom(A, s.isin, t.date)?.price ?? 0, c = Math.round(s.shares * pr * 100); if (c &gt; 0) { flows.push({ date: t.date, amount: -c / 100 }); gift += c } } // Gratis-Zugang: als Zugang zum Marktwert gewertet, damit die Rendite nicht verzerrt wird
+  }
+  const val = depotValueAt(doc, asOf, undefined, accountId).valueCents
+  flows.push({ date: asOf, amount: val / 100 })
+  const gain = val + withdrawn + divs - invested - gift
+  return { asOf, valueCents: val, investedCents: invested, giftCents: gift, withdrawnCents: withdrawn, dividendsCents: divs, gainCents: gain, gainPct: invested + gift &gt; 0 ? gain / (invested + gift) : null, xirr: xirr(flows), stale: Math.max(0, diffDays(todayISO(), asOf)) }
+}
+</code></pre></body></html>

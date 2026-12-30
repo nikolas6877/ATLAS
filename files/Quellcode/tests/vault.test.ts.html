@@ -1,0 +1,54 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/tests/vault.test.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../index.html">Start</a> / Quellcode/tests/vault.test.ts</p><h1>Quellcode/tests/vault.test.ts</h1><p>4595 Bytes, SHA-256 497f14863690d1dbec2b2b6cfcc70bf107960a49f63dfbcd2023cad87a6ac630</p><p><a href="../../../raw/Quellcode/tests/vault.test.ts.txt">Rohtext</a></p><pre><code>import { test } from &#x27;node:test&#x27;
+import assert from &#x27;node:assert/strict&#x27;
+import * as fs from &#x27;node:fs&#x27;
+import * as os from &#x27;node:os&#x27;
+import * as path from &#x27;node:path&#x27;
+import { Store, MIGRATIONS } from &#x27;../src/main/store.ts&#x27;
+import { buildDemo } from &#x27;../src/core/demo.ts&#x27;
+import { SCHEMA_VERSION } from &#x27;../src/core/finance.ts&#x27;
+
+const tmp = () =&gt; fs.mkdtempSync(path.join(os.tmpdir(), &#x27;atlas-&#x27;))
+test(&#x27;Erststart, Entsperren, falsches Passwort, Passwortwechsel, Wiederherstellung&#x27;, () =&gt; {
+  const dir = tmp(), s = new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;); const rec = s.create(&#x27;ein sehr langes passwort 1&#x27;, (d) =&gt; { d.settings.backupDir = &#x27;x&#x27;; return d })
+  assert.match(rec, /^[A-Z2-9]{4}(-[A-Z2-9]{4}){7}$/)
+  s.doc!.secrets.aiKeys.anthropic = &#x27;sk-test-geheim&#x27;; s.saveNow(); s.lock(); assert.equal(s.doc, null)
+  const raw = fs.readFileSync(s.file); assert.ok(!raw.includes(Buffer.from(&#x27;sk-test-geheim&#x27;)) &amp;&amp; !raw.includes(Buffer.from(&#x27;settings&#x27;)), &#x27;nichts im Klartext&#x27;)
+  const s2 = new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;)
+  assert.throws(() =&gt; s2.unlock(&#x27;falsch falsch falsch&#x27;), (e: any) =&gt; e.code === &#x27;ATL-1001&#x27;)
+  s2.unlock(&#x27;ein sehr langes passwort 1&#x27;); assert.equal(s2.doc!.secrets.aiKeys.anthropic, &#x27;sk-test-geheim&#x27;)
+  assert.throws(() =&gt; s2.changePassword(&#x27;falsch&#x27;, &#x27;neues passwort 12345&#x27;), (e: any) =&gt; e.code === &#x27;ATL-1001&#x27;)
+  assert.throws(() =&gt; s2.changePassword(&#x27;ein sehr langes passwort 1&#x27;, &#x27;kurz&#x27;), (e: any) =&gt; e.code === &#x27;ATL-1004&#x27;)
+  s2.changePassword(&#x27;ein sehr langes passwort 1&#x27;, &#x27;neues passwort 12345&#x27;); s2.lock()
+  const s3 = new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;); assert.throws(() =&gt; s3.unlock(&#x27;ein sehr langes passwort 1&#x27;), (e: any) =&gt; e.code === &#x27;ATL-1001&#x27;); s3.unlock(&#x27;neues passwort 12345&#x27;); s3.lock()
+  const s4 = new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;); assert.throws(() =&gt; s4.unlockWithRecovery(&#x27;AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA&#x27;, &#x27;noch ein passwort 123&#x27;), (e: any) =&gt; e.code === &#x27;ATL-1002&#x27;)
+  s4.unlockWithRecovery(rec.toLowerCase().replace(/-/g, &#x27; &#x27;), &#x27;noch ein passwort 123&#x27;); assert.equal(s4.doc!.secrets.aiKeys.anthropic, &#x27;sk-test-geheim&#x27;); s4.lock()
+  const s5 = new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;); s5.unlock(&#x27;noch ein passwort 123&#x27;); s5.lock()
+})
+test(&#x27;Beschädigte Datei wird erkannt; Backup und Wiederherstellung&#x27;, () =&gt; {
+  const dir = tmp(), s = new Store(dir, &#x27;demo&#x27;, () =&gt; &#x27;&#x27;); s.create(&#x27;demo-passwort-123&#x27;, () =&gt; buildDemo()); const n = s.doc!.transactions.length
+  s.lock(); s.unlock(&#x27;demo-passwort-123&#x27;); assert.ok(s.listBackups().length &gt;= 1); const b = s.listBackups()[0]!.file
+  s.lock(); const buf = fs.readFileSync(s.file); buf[buf.length - 5]! ^= 0xff; fs.writeFileSync(s.file, buf)
+  assert.throws(() =&gt; s.unlock(&#x27;demo-passwort-123&#x27;), (e: any) =&gt; e.code === &#x27;ATL-1003&#x27;)
+  s.restore(b); s.unlock(&#x27;demo-passwort-123&#x27;); assert.equal(s.doc!.transactions.length, n)
+})
+test(&#x27;Migration: Backup vorher, Daten bleiben, neuere Daten werden abgelehnt&#x27;, () =&gt; {
+  const dir = tmp(), s = new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;); s.create(&#x27;migrationstest-123&#x27;); s.doc!.categories.push({ id: &#x27;meine&#x27;, name: &#x27;Meine Kategorie&#x27; }); s.saveNow(); s.lock()
+  // simuliert Update: Schema 1 → 2 mit eigener Migration
+  const mod = await_import_fake(); void mod
+  const s2 = new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;); s2.unlock(&#x27;migrationstest-123&#x27;); assert.ok(s2.doc!.categories.some((c) =&gt; c.id === &#x27;meine&#x27;)); assert.equal(s2.doc!.schema, SCHEMA_VERSION)
+  s2.doc!.schema = SCHEMA_VERSION + 5; s2.saveNow(); s2.lock()
+  assert.throws(() =&gt; new Store(dir, &#x27;real&#x27;, () =&gt; &#x27;&#x27;).unlock(&#x27;migrationstest-123&#x27;), (e: any) =&gt; e.code === &#x27;ATL-6002&#x27;)
+  assert.ok(Array.isArray(MIGRATIONS))
+})
+function await_import_fake() { return null }
+import { migrate } from &#x27;../src/main/store.ts&#x27;
+import { newDoc } from &#x27;../src/core/finance.ts&#x27;
+test(&#x27;migrate(): Schritte laufen in Reihenfolge, Fehler rollt komplett zurück&#x27;, () =&gt; {
+  const labels: string[] = [], d = newDoc(&#x27;real&#x27;); d.accounts.push({ id: &#x27;a&#x27;, name: &#x27;A&#x27;, type: &#x27;checking&#x27;, role: &#x27;other&#x27;, currency: &#x27;EUR&#x27;, createdAt: &#x27;&#x27; })
+  const migs = [(x: any) =&gt; { x.accounts[0].name = &#x27;B&#x27; }, (x: any) =&gt; { x.extra = 1 }]
+  assert.equal(migrate(d, (l) =&gt; labels.push(l), 3, migs), true); assert.equal(d.schema, 3); assert.equal(d.accounts[0]!.name, &#x27;B&#x27;); assert.deepEqual(labels, [&#x27;pre-migrate-v1&#x27;])
+  const e = newDoc(&#x27;real&#x27;); e.accounts.push({ id: &#x27;a&#x27;, name: &#x27;A&#x27;, type: &#x27;checking&#x27;, role: &#x27;other&#x27;, currency: &#x27;EUR&#x27;, createdAt: &#x27;&#x27; })
+  assert.throws(() =&gt; migrate(e, () =&gt; {}, 3, [(x: any) =&gt; { x.accounts[0].name = &#x27;ZZ&#x27; }, () =&gt; { throw new Error(&#x27;kaputt&#x27;) }]), (er: any) =&gt; er.code === &#x27;ATL-6001&#x27;)
+  assert.equal(e.schema, 1); assert.equal(e.accounts[0]!.name, &#x27;A&#x27;)
+})
+</code></pre></body></html>

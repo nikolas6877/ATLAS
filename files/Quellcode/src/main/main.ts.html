@@ -1,0 +1,52 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/main/main.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/main/main.ts</p><h1>Quellcode/src/main/main.ts</h1><p>3948 Bytes, SHA-256 aa2f8595915e4e0a3f0da2ca112aa92300a4d9dd94a542d33256250dc36c7cf9</p><p><a href="../../../../raw/Quellcode/src/main/main.ts.txt">Rohtext</a></p><pre><code>import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from &#x27;electron&#x27;
+import * as fs from &#x27;node:fs&#x27;
+import * as os from &#x27;node:os&#x27;
+import * as path from &#x27;node:path&#x27;
+import { createApi } from &#x27;./ipc&#x27;
+
+app.setName(&#x27;ATLAS&#x27;)
+app.commandLine.appendSwitch(&#x27;js-flags&#x27;, &#x27;--max-old-space-size=512&#x27;)
+if (!process.env.ATLAS_GPU) app.disableHardwareAcceleration() // spart Arbeitsspeicher und Treiberprobleme auf Mini-PCs; die Diagramme laufen problemlos in Software
+if (!app.requestSingleInstanceLock()) { app.quit() }
+const dataDir = process.env.ATLAS_DATA || app.getPath(&#x27;userData&#x27;)
+let win: BrowserWindow | null = null
+const asset = (...p: string[]) =&gt; path.join(__dirname, ...p)
+const b64 = (f: string) =&gt; { try { return fs.readFileSync(asset(f)).toString(&#x27;base64&#x27;) } catch { return &#x27;&#x27; } }
+
+function fontCss(): string {
+  const ff = (family: string, weight: number, file: string) =&gt; { const d = b64(&#x27;fonts/&#x27; + file); return d ? `@font-face{font-family:&#x27;${family}&#x27;;font-weight:${weight};src:url(data:font/woff2;base64,${d}) format(&#x27;woff2&#x27;)}` : &#x27;&#x27; }
+  return ff(&#x27;IBM Plex Sans&#x27;, 400, &#x27;plex-400.woff2&#x27;) + ff(&#x27;IBM Plex Sans&#x27;, 600, &#x27;plex-600.woff2&#x27;) + ff(&#x27;Source Serif 4&#x27;, 600, &#x27;serif-600.woff2&#x27;)
+}
+async function printPdf(html: string): Promise&lt;Buffer&gt; {
+  const tmp = path.join(os.tmpdir(), `atlas-report-${Date.now()}.html`); fs.writeFileSync(tmp, html)
+  const w = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } })
+  try {
+    await w.loadFile(tmp)
+    return await w.webContents.printToPDF({ pageSize: &#x27;A4&#x27;, printBackground: true, preferCSSPageSize: true, displayHeaderFooter: true, headerTemplate: &#x27;&lt;div&gt;&lt;/div&gt;&#x27;, footerTemplate: &#x27;&lt;div style=&quot;font-size:7px;width:100%;text-align:center;color:#7a8396;font-family:Arial,sans-serif&quot;&gt;ATLAS · Vertraulich · Seite &lt;span class=&quot;pageNumber&quot;&gt;&lt;/span&gt; von &lt;span class=&quot;totalPages&quot;&gt;&lt;/span&gt;&lt;/div&gt;&#x27; })
+  } finally { w.destroy(); fs.rmSync(tmp, { force: true }) }
+}
+const api = createApi({
+  dir: dataDir, version: app.getVersion(), docsDir: path.join(app.getPath(&#x27;documents&#x27;), &#x27;ATLAS&#x27;),
+  send: (ch, payload) =&gt; { if (win &amp;&amp; !win.isDestroyed()) win.webContents.send(&#x27;atlas:&#x27; + ch, payload) },
+  pickOpen: async (o) =&gt; { const r = await dialog.showOpenDialog(win!, { properties: [&#x27;openFile&#x27;], ...o }); return r.canceled || !r.filePaths[0] ? null : { path: r.filePaths[0] } },
+  pickSave: async (o) =&gt; { const r = await dialog.showSaveDialog(win!, o); return r.canceled ? null : r.filePath ?? null },
+  printPdf, open: (p) =&gt; { void shell.openPath(p) },
+  assets: { logo: &#x27;data:image/png;base64,&#x27; + b64(&#x27;assets/logo_small.png&#x27;), fontCss: fontCss() }
+})
+ipcMain.handle(&#x27;atlas:call&#x27;, (_e, method: string, args: any) =&gt; api.call(method, args))
+
+function createWindow() {
+  win = new BrowserWindow({ width: 1480, height: 920, minWidth: 1100, minHeight: 700, backgroundColor: &#x27;#faf8f2&#x27;, title: &#x27;ATLAS&#x27;, icon: asset(&#x27;assets/icon.png&#x27;), show: false, autoHideMenuBar: true, webPreferences: { preload: asset(&#x27;preload.cjs&#x27;), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false } })
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: &#x27;Ansicht&#x27;, submenu: [{ role: &#x27;resetZoom&#x27; }, { role: &#x27;zoomIn&#x27;, accelerator: &#x27;CommandOrControl+=&#x27; }, { role: &#x27;zoomOut&#x27; }, { role: &#x27;togglefullscreen&#x27; }] }]))
+  win.webContents.setWindowOpenHandler(() =&gt; ({ action: &#x27;deny&#x27; }))
+  win.webContents.on(&#x27;will-navigate&#x27;, (e) =&gt; e.preventDefault())
+  win.once(&#x27;ready-to-show&#x27;, () =&gt; win!.show())
+  win.on(&#x27;closed&#x27;, () =&gt; { win = null })
+  void win.loadFile(asset(&#x27;renderer/index.html&#x27;))
+  if (process.env.ATLAS_TEST) void import(&#x27;./testdriver&#x27;).then((m) =&gt; m.run(win!, api))
+}
+app.whenReady().then(() =&gt; { createWindow(); setInterval(() =&gt; api.idleCheck(), 20000) })
+app.on(&#x27;second-instance&#x27;, () =&gt; { if (win) { if (win.isMinimized()) win.restore(); win.focus() } })
+app.on(&#x27;before-quit&#x27;, () =&gt; api.shutdown())
+app.on(&#x27;window-all-closed&#x27;, () =&gt; { api.shutdown(); app.quit() })
+</code></pre></body></html>

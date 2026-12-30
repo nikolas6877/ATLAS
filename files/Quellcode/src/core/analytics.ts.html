@@ -1,0 +1,278 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/analytics.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/analytics.ts</p><h1>Quellcode/src/core/analytics.ts</h1><p>28656 Bytes, SHA-256 30e764a2905a46bf5af0d61b54ff1c08314d330a3e8c904e3a1bf045fafc405d</p><p><a href="../../../../raw/Quellcode/src/core/analytics.ts.txt">Rohtext</a></p><pre><code>import type { Doc, Range, Tx } from &#x27;../shared/types&#x27;
+import { Leg, accountName, childrenOf, isCostKind, isIncomeKind, legsOf, makeBalanceFn, net, planFor, reconcile, topCategoryOf, transferFlows } from &#x27;./finance&#x27;
+import { addDays, addMonthKey, diffDays, monthLabel, monthsBetween, parseISO, periodKey, periodRange, todayISO, weekday, daysInMonth, toISO, WEEKDAYS_DE } from &#x27;./dates&#x27;
+import { depotValueAt, buildAnchors, holdings, performance } from &#x27;./portfolio&#x27;
+import { normMerchant } from &#x27;./categorize&#x27;
+
+export const median = (a: number[]) =&gt; { if (!a.length) return 0; const s = [...a].sort((x, y) =&gt; x - y), m = s.length &gt;&gt; 1; return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2 }
+export const mad = (a: number[]) =&gt; { const m = median(a); return median(a.map((x) =&gt; Math.abs(x - m))) }
+const sum = (a: number[]) =&gt; a.reduce((s, x) =&gt; s + x, 0)
+export const isLiquid = (a: Doc[&#x27;accounts&#x27;][number]) =&gt; a.liquid ?? (a.role !== &#x27;investment&#x27; &amp;&amp; a.type !== &#x27;broker&#x27;)
+const startDay = (doc: Doc) =&gt; doc.settings.periodStartDay || 1
+export const periodList = (doc: Doc, r: Range) =&gt; monthsBetween(periodKey(r.from, startDay(doc)), periodKey(r.to, startDay(doc)))
+const catName = (doc: Doc, id: string) =&gt; id === &#x27;c_none&#x27; ? &#x27;Nicht zugeordnet&#x27; : (doc.categories.find((c) =&gt; c.id === id)?.name ?? id)
+const allLegs = (doc: Doc, r?: Range): Leg[] =&gt; { const out: Leg[] = []; for (const t of doc.transactions) { if (r &amp;&amp; (t.date &lt; r.from || t.date &gt; r.to)) continue; out.push(...legsOf(t)) } return out }
+
+export interface PeriodTotals { key: string; income: number; incomeBase: number; expense: number; net: number; count: number }
+export function periodTotals(doc: Doc, r?: Range): Map&lt;string, PeriodTotals&gt; {
+  const m = new Map&lt;string, PeriodTotals&gt;(), sd = startDay(doc)
+  const src = new Map(doc.incomeSources.map((s) =&gt; [s.id, s]))
+  const get = (k: string) =&gt; { let x = m.get(k); if (!x) { x = { key: k, income: 0, incomeBase: 0, expense: 0, net: 0, count: 0 }; m.set(k, x) } return x }
+  for (const l of allLegs(doc, r)) {
+    const p = get(periodKey(l.date, sd)); p.count++
+    if (isIncomeKind(l.kind)) { p.income += l.cents; const s = l.incomeSourceId ? src.get(l.incomeSourceId) : undefined; if (l.kind === &#x27;income&#x27; &amp;&amp; !l.oneOff &amp;&amp; (s?.countsForBase ?? true)) p.incomeBase += l.cents }
+    else if (isCostKind(l.kind)) p.expense += -l.cents
+  }
+  for (const p of m.values()) p.net = p.income - p.expense
+  return m
+}
+/** Einkommensbasis für Prozent-Limits: &#x27;month&#x27; = Einnahmen der Periode, &#x27;avg3&#x27; = Ø der 3 vorangehenden Perioden mit Daten (Rückfall: laufende Periode) */
+export function baseIncome(totals: Map&lt;string, PeriodTotals&gt;, key: string, mode: &#x27;avg3&#x27; | &#x27;month&#x27;): number {
+  const cur = totals.get(key)?.incomeBase ?? 0
+  if (mode === &#x27;month&#x27;) return cur
+  const prev = [1, 2, 3].map((i) =&gt; totals.get(addMonthKey(key, -i))).filter((x): x is PeriodTotals =&gt; !!x &amp;&amp; x.incomeBase &gt; 0)
+  return prev.length ? sum(prev.map((x) =&gt; x.incomeBase)) / prev.length : cur
+}
+
+// ---------- Konten und Vermögen ----------
+export function accountsSnapshot(doc: Doc, date = todayISO()) {
+  const bal = makeBalanceFn(doc), A = buildAnchors(doc)
+  const rows = doc.accounts.filter((a) =&gt; !a.archived).map((a) =&gt; {
+    const b = bal(a.id, date), depot = a.type === &#x27;broker&#x27; || a.role === &#x27;investment&#x27; ? depotValueAt(doc, date, A, a.id).valueCents : 0
+    const own = doc.transactions.filter((t) =&gt; t.accountId === a.id)
+    return { id: a.id, name: a.name, role: a.role, type: a.type, iban: a.iban ?? &#x27;&#x27;, cashCents: b.cents, depotCents: depot, totalCents: b.cents + depot, anchored: b.anchored, liquid: isLiquid(a), lastTxDate: own.reduce((m, t) =&gt; (t.date &gt; m ? t.date : m), &#x27;&#x27;), txCount: own.length, needsSetup: !!a.needsSetup }
+  })
+  return { rows, totalCents: sum(rows.map((r) =&gt; r.totalCents)), liquidCents: sum(rows.filter((r) =&gt; r.liquid).map((r) =&gt; r.cashCents)), depotCents: sum(rows.map((r) =&gt; r.depotCents)), reconcile: reconcile(doc).map((x) =&gt; ({ ...x, account: accountName(doc, x.accountId) })) }
+}
+export function netWorthSeries(doc: Doc, range: Range, maxPoints = 60) {
+  const bal = makeBalanceFn(doc), A = buildAnchors(doc), end = range.to &gt; todayISO() ? todayISO() : range.to
+  const span = Math.max(1, diffDays(end, range.from)), step = Math.max(1, Math.ceil(span / maxPoints))
+  const dates: string[] = []; for (let d = range.from; d &lt; end; d = addDays(d, step)) dates.push(d); dates.push(end)
+  const accs = doc.accounts.filter((a) =&gt; !a.archived)
+  return { accounts: accs.map((a) =&gt; ({ id: a.id, name: a.name })), points: dates.map((d) =&gt; {
+    const per: Record&lt;string, number&gt; = {}; let total = 0, dep = 0, exactW = 0
+    for (const a of accs) {
+      const c = bal(a.id, d).cents; let v = c
+      if (a.type === &#x27;broker&#x27; || a.role === &#x27;investment&#x27;) { const x = depotValueAt(doc, d, A, a.id); v += x.valueCents; dep += x.valueCents; exactW += x.valueCents * x.exactShare }
+      per[a.id] = v; total += v
+    }
+    return { date: d, per, totalCents: total, depotCents: dep, depotExactShare: dep &gt; 0 ? exactW / dep : 1 }
+  }) }
+}
+
+// ---------- Übersicht ----------
+export function overview(doc: Doc, range: Range) {
+  const totals = periodTotals(doc), keys = periodList(doc, range), cur = periodKey(todayISO(), startDay(doc))
+  const months = keys.map((k) =&gt; { const t = totals.get(k) ?? { key: k, income: 0, incomeBase: 0, expense: 0, net: 0, count: 0 }; return { ...t, partial: k &gt;= cur, label: monthLabel(k) } })
+  const flows = transferFlows(doc, range), role = (id: string) =&gt; doc.accounts.find((a) =&gt; a.id === id)?.role
+  const into = (r: string) =&gt; sum(flows.filter((f) =&gt; role(f.to) === r &amp;&amp; role(f.from) !== r).map((f) =&gt; f.cents)) - sum(flows.filter((f) =&gt; role(f.from) === r &amp;&amp; role(f.to) !== r).map((f) =&gt; f.cents))
+  const inc = sum(months.map((m) =&gt; m.income)), exp = sum(months.map((m) =&gt; m.expense))
+  const unclassified = doc.transactions.filter((t) =&gt; t.date &gt;= range.from &amp;&amp; t.date &lt;= range.to &amp;&amp; ((t.kind === &#x27;expense&#x27; &amp;&amp; !t.categoryId) || (t.kind === &#x27;transfer&#x27; &amp;&amp; !t.transferPairId &amp;&amp; !t.transferToAccountId &amp;&amp; !t.sec))).length
+  return { range, months, incomeCents: inc, expenseCents: exp, netCents: inc - exp, savingsRate: inc &gt; 0 ? (inc - exp) / inc : null, investedCents: into(&#x27;investment&#x27;), reserveCents: into(&#x27;reserve&#x27;), unclassified, txCount: doc.transactions.filter((t) =&gt; t.date &gt;= range.from &amp;&amp; t.date &lt;= range.to).length, snapshot: accountsSnapshot(doc), avgMonthlyExpense: months.filter((m) =&gt; !m.partial).length ? sum(months.filter((m) =&gt; !m.partial).map((m) =&gt; m.expense)) / months.filter((m) =&gt; !m.partial).length : exp }
+}
+export function categoryBreakdown(doc: Doc, range: Range) {
+  const keys = periodList(doc, range), sd = startDay(doc), per = new Map&lt;string, number[]&gt;(), count = new Map&lt;string, number&gt;(), direct = new Map&lt;string, number&gt;()
+  for (const l of allLegs(doc, range)) {
+    if (!isCostKind(l.kind)) continue
+    const id = l.categoryId ?? &#x27;c_none&#x27;, top = topCategoryOf(doc, id), ki = keys.indexOf(periodKey(l.date, sd))
+    direct.set(id, (direct.get(id) ?? 0) - l.cents); count.set(top, (count.get(top) ?? 0) + 1)
+    if (!per.has(top)) per.set(top, keys.map(() =&gt; 0)); if (ki &gt;= 0) per.get(top)![ki]! += -l.cents
+  }
+  const tops = new Map&lt;string, { id: string; name: string; cents: number; count: number; monthly: number[]; children: { id: string; name: string; cents: number }[] }&gt;()
+  for (const [id, cents] of direct) {
+    const top = topCategoryOf(doc, id)
+    if (!tops.has(top)) tops.set(top, { id: top, name: catName(doc, top), cents: 0, count: count.get(top) ?? 0, monthly: per.get(top) ?? keys.map(() =&gt; 0), children: [] })
+    const t = tops.get(top)!; t.cents += cents; if (id !== top) t.children.push({ id, name: catName(doc, id), cents }); else if (cents) t.children.push({ id, name: &#x27;(ohne Unterkategorie)&#x27;, cents })
+  }
+  const list = [...tops.values()].filter((x) =&gt; x.cents !== 0).sort((a, b) =&gt; b.cents - a.cents)
+  const total = sum(list.map((x) =&gt; x.cents))
+  return { keys, total, items: list.map((x) =&gt; ({ ...x, share: total &gt; 0 ? x.cents / total : 0, children: x.children.sort((a, b) =&gt; b.cents - a.cents) })) }
+}
+export function merchants(doc: Doc, range: Range, limit = 25) {
+  const m = new Map&lt;string, { merchant: string; cents: number; count: number; last: string; cat: Map&lt;string, number&gt; }&gt;()
+  for (const t of doc.transactions) {
+    if (t.date &lt; range.from || t.date &gt; range.to || t.kind !== &#x27;expense&#x27;) continue
+    const k = normMerchant(t.counterparty, t.purpose) || &#x27;(unbekannt)&#x27;
+    const x = m.get(k) ?? { merchant: k, cents: 0, count: 0, last: &#x27;&#x27;, cat: new Map() }
+    x.cents += -t.amountCents; x.count++; if (t.date &gt; x.last) x.last = t.date; const c = t.categoryId ?? &#x27;c_none&#x27;; x.cat.set(c, (x.cat.get(c) ?? 0) + 1); m.set(k, x)
+  }
+  return [...m.values()].sort((a, b) =&gt; b.cents - a.cents).slice(0, limit).map((x) =&gt; ({ merchant: x.merchant, cents: x.cents, count: x.count, avgCents: Math.round(x.cents / x.count), last: x.last, category: catName(doc, [...x.cat.entries()].sort((a, b) =&gt; b[1] - a[1])[0]![0]) }))
+}
+export function calendarData(doc: Doc, range: Range) {
+  const m = new Map&lt;string, { income: number; expense: number }&gt;()
+  for (const l of allLegs(doc, range)) { const x = m.get(l.date) ?? { income: 0, expense: 0 }; if (isIncomeKind(l.kind)) x.income += l.cents; else if (isCostKind(l.kind)) x.expense += -l.cents; m.set(l.date, x) }
+  return [...m.entries()].sort((a, b) =&gt; (a[0] &lt; b[0] ? -1 : 1)).map(([date, v]) =&gt; ({ date, ...v }))
+}
+export function weekdayMatrix(doc: Doc, range: Range) {
+  const end = range.to &gt; todayISO() ? todayISO() : range.to, occ = [0, 0, 0, 0, 0, 0, 0]
+  for (let d = range.from; d &lt;= end; d = addDays(d, 1)) occ[weekday(d)]!++
+  const br = categoryBreakdown(doc, range), top = br.items.slice(0, 8).map((x) =&gt; x.id)
+  const grid = new Map&lt;string, number[]&gt;(); for (const id of [...top, &#x27;Rest&#x27;]) grid.set(id, [0, 0, 0, 0, 0, 0, 0])
+  const dom = new Array(31).fill(0), domOcc = new Array(31).fill(0)
+  for (let d = range.from; d &lt;= end; d = addDays(d, 1)) domOcc[parseISO(d).d - 1]++
+  for (const l of allLegs(doc, { from: range.from, to: end })) {
+    if (!isCostKind(l.kind)) continue
+    const t = topCategoryOf(doc, l.categoryId), key = top.includes(t) ? t : &#x27;Rest&#x27;
+    grid.get(key)![weekday(l.date)]! += -l.cents; dom[parseISO(l.date).d - 1] += -l.cents
+  }
+  return { weekdays: WEEKDAYS_DE, categories: [...grid.keys()].map((id) =&gt; ({ id, name: id === &#x27;Rest&#x27; ? &#x27;Übrige&#x27; : catName(doc, id), avg: grid.get(id)!.map((v, i) =&gt; (occ[i] ? v / occ[i]! : 0)) })), dayOfMonth: dom.map((v, i) =&gt; (domOcc[i] ? v / domOcc[i] : 0)) }
+}
+export function sankey(doc: Doc, range: Range) {
+  const nodes = new Map&lt;string, number&gt;(), links: { source: string; target: string; value: number }[] = []
+  const inc = new Map&lt;string, number&gt;(); let incTotal = 0
+  for (const l of allLegs(doc, range)) if (isIncomeKind(l.kind) &amp;&amp; l.cents &gt; 0) { const n = doc.incomeSources.find((s) =&gt; s.id === l.incomeSourceId)?.name ?? &#x27;Sonstige Einnahmen&#x27;; inc.set(n, (inc.get(n) ?? 0) + l.cents); incTotal += l.cents }
+  for (const [n, v] of inc) links.push({ source: n, target: &#x27;Einnahmen&#x27;, value: v / 100 })
+  const br = categoryBreakdown(doc, range); let spent = 0
+  const top = br.items.slice(0, 9), rest = br.items.slice(9)
+  for (const c of top) { links.push({ source: &#x27;Einnahmen&#x27;, target: c.name, value: c.cents / 100 }); spent += c.cents }
+  const restSum = sum(rest.map((x) =&gt; x.cents)); if (restSum &gt; 0) { links.push({ source: &#x27;Einnahmen&#x27;, target: &#x27;Übrige Ausgaben&#x27;, value: restSum / 100 }); spent += restSum }
+  const flows = transferFlows(doc, range), role = (id: string) =&gt; doc.accounts.find((a) =&gt; a.id === id)?.role
+  const toInv = sum(flows.filter((f) =&gt; role(f.to) === &#x27;investment&#x27; &amp;&amp; role(f.from) !== &#x27;investment&#x27;).map((f) =&gt; f.cents)) - sum(flows.filter((f) =&gt; role(f.from) === &#x27;investment&#x27; &amp;&amp; role(f.to) !== &#x27;investment&#x27;).map((f) =&gt; f.cents))
+  const toRes = sum(flows.filter((f) =&gt; role(f.to) === &#x27;reserve&#x27; &amp;&amp; role(f.from) !== &#x27;reserve&#x27;).map((f) =&gt; f.cents)) - sum(flows.filter((f) =&gt; role(f.from) === &#x27;reserve&#x27; &amp;&amp; role(f.to) !== &#x27;reserve&#x27;).map((f) =&gt; f.cents))
+  if (toInv &gt; 0) links.push({ source: &#x27;Einnahmen&#x27;, target: &#x27;Investition&#x27;, value: toInv / 100 })
+  if (toRes &gt; 0) links.push({ source: &#x27;Einnahmen&#x27;, target: &#x27;Reserve&#x27;, value: toRes / 100 })
+  const left = incTotal - spent - Math.max(0, toInv) - Math.max(0, toRes)
+  if (left &gt; 0) links.push({ source: &#x27;Einnahmen&#x27;, target: &#x27;Verbleib Liquidität&#x27;, value: left / 100 })
+  for (const l of links) { nodes.set(l.source, 1); nodes.set(l.target, 1) }
+  return { nodes: [...nodes.keys()].map((name) =&gt; ({ name })), links: links.filter((l) =&gt; l.value &gt; 0.004), deficitCents: left &lt; 0 ? -left : 0 }
+}
+export function topTransactions(doc: Doc, range: Range, n = 10) {
+  return doc.transactions.filter((t) =&gt; t.date &gt;= range.from &amp;&amp; t.date &lt;= range.to &amp;&amp; (t.kind === &#x27;expense&#x27; || t.kind === &#x27;income&#x27;)).sort((a, b) =&gt; Math.abs(b.amountCents) - Math.abs(a.amountCents)).slice(0, n).map((t) =&gt; ({ id: t.id, date: t.date, counterparty: t.counterparty, purpose: t.purpose, cents: t.amountCents, category: t.kind === &#x27;expense&#x27; ? catName(doc, t.categoryId ?? &#x27;c_none&#x27;) : (doc.incomeSources.find((s) =&gt; s.id === t.incomeSourceId)?.name ?? &#x27;Einnahme&#x27;), account: accountName(doc, t.accountId) }))
+}
+
+// ---------- Haushalt: Limits und Verteilung ----------
+export function limitsReport(doc: Doc, range: Range) {
+  const totals = periodTotals(doc), keys = periodList(doc, range), sd = startDay(doc), cur = periodKey(todayISO(), sd)
+  const cost = new Map&lt;string, Map&lt;string, number&gt;&gt;() // periode → kategorie → cents
+  for (const l of allLegs(doc, { from: periodRange(keys[0] ?? cur, sd).from, to: periodRange(keys[keys.length - 1] ?? cur, sd).to })) {
+    if (!isCostKind(l.kind)) continue
+    const k = periodKey(l.date, sd), id = l.categoryId ?? &#x27;c_none&#x27;
+    if (!cost.has(k)) cost.set(k, new Map()); cost.get(k)!.set(id, (cost.get(k)!.get(id) ?? 0) - l.cents)
+  }
+  const flows = transferFlows(doc)
+  const distIds = new Set(doc.accounts.filter((a) =&gt; a.role === &#x27;distribution&#x27;).map((a) =&gt; a.id))
+  const months = keys.map((key) =&gt; {
+    const plan = planFor(doc, key), partial = key &gt;= cur
+    if (!plan) return { key, label: monthLabel(key), plan: null as null | { id: string; name: string }, baseCents: totals.get(key)?.incomeBase ?? 0, partial, limits: [] as any[], distribution: [] as any[], unallocatedPct: 0 }
+    const base = baseIncome(totals, key, plan.baseMode), pr = periodRange(key, sd), c = cost.get(key) ?? new Map()
+    const limits = plan.limits.map((l) =&gt; {
+      const ids = new Set(childrenOf(doc, l.categoryId)); let actual = 0; for (const [id, v] of c) if (ids.has(id)) actual += v
+      const limit = Math.round((base * l.pct) / 100)
+      return { categoryId: l.categoryId, name: catName(doc, l.categoryId), pct: l.pct, limitCents: limit, actualCents: actual, diffCents: actual - limit, usage: limit &gt; 0 ? actual / limit : (actual &gt; 0 ? 9.99 : 0), actualPctOfBase: base &gt; 0 ? actual / base : null, ok: actual &lt;= limit }
+    })
+    const distribution = plan.distribution.map((d) =&gt; {
+      const soll = Math.round((base * d.pct) / 100)
+      const ist = sum(flows.filter((f) =&gt; f.to === d.accountId &amp;&amp; f.date &gt;= pr.from &amp;&amp; f.date &lt;= pr.to &amp;&amp; (distIds.size === 0 || distIds.has(f.from))).map((f) =&gt; f.cents))
+      return { accountId: d.accountId, name: accountName(doc, d.accountId), role: doc.accounts.find((a) =&gt; a.id === d.accountId)?.role ?? &#x27;other&#x27;, pct: d.pct, sollCents: soll, istCents: ist, openCents: soll - ist }
+    })
+    return { key, label: monthLabel(key), plan: { id: plan.id, name: plan.name }, baseCents: base, partial, limits, distribution, unallocatedPct: Math.round((100 - sum(plan.distribution.map((d) =&gt; d.pct))) * 100) / 100 }
+  })
+  // ehrlicher Rückblick je Kategorie über abgeschlossene Monate
+  const done = months.filter((m) =&gt; !m.partial &amp;&amp; m.limits.length), agg = new Map&lt;string, { name: string; ok: number; n: number; usage: number[]; diffs: number[]; worst: { key: string; diff: number } | null; pcts: number[]; planPct: number[] }&gt;()
+  for (const m of done) for (const l of m.limits) {
+    const a = agg.get(l.categoryId) ?? { name: l.name, ok: 0, n: 0, usage: [], diffs: [], worst: null, pcts: [], planPct: [] }
+    a.n++; if (l.ok) a.ok++; a.usage.push(l.usage); a.diffs.push(l.diffCents); if (l.actualPctOfBase != null) a.pcts.push(l.actualPctOfBase * 100); a.planPct.push(l.pct)
+    if (!a.worst || l.diffCents &gt; a.worst.diff) a.worst = { key: m.key, diff: l.diffCents }; agg.set(l.categoryId, a)
+  }
+  const review = [...agg.entries()].map(([id, a]) =&gt; {
+    const n = a.usage.length, xs = a.usage.map((_, i) =&gt; i), mx = sum(xs) / n, my = sum(a.usage) / n
+    const slope = n &gt; 2 ? sum(xs.map((x, i) =&gt; (x - mx) * (a.usage[i]! - my))) / (sum(xs.map((x) =&gt; (x - mx) ** 2)) || 1) : 0
+    return { categoryId: id, name: a.name, months: a.n, hitRate: a.ok / a.n, avgActualPct: a.pcts.length ? sum(a.pcts) / a.pcts.length : null, avgPlanPct: sum(a.planPct) / a.planPct.length, medianDiffCents: median(a.diffs), worst: a.worst, trend: slope &gt; 0.02 ? &#x27;steigend&#x27; : slope &lt; -0.02 ? &#x27;sinkend&#x27; : &#x27;stabil&#x27; }
+  }).sort((a, b) =&gt; a.hitRate - b.hitRate)
+  return { months, review, hasPlan: doc.plans.length &gt; 0 }
+}
+
+// ---------- Prognose Monatsende / Ampel ----------
+export function forecastPeriod(doc: Doc, today = todayISO()) {
+  const sd = startDay(doc), key = periodKey(today, sd), pr = periodRange(key, sd), L = diffDays(pr.to, pr.from) + 1, dayIdx = diffDays(today, pr.from) + 1
+  const spendBy = (k: string) =&gt; { const r = periodRange(k, sd), a = new Array(L + 2).fill(0); for (const l of allLegs(doc, r)) if (isCostKind(l.kind)) { const i = diffDays(l.date, r.from); if (i &gt;= 0 &amp;&amp; i &lt; a.length) a[i] += -l.cents }; return a }
+  const soFarArr = spendBy(key), soFar = sum(soFarArr.slice(0, dayIdx))
+  const hist = [1, 2, 3, 4, 5, 6].map((i) =&gt; addMonthKey(key, -i)).map((k) =&gt; ({ k, a: spendBy(k), len: diffDays(periodRange(k, sd).to, periodRange(k, sd).from) + 1 })).filter((h) =&gt; sum(h.a) &gt; 0)
+  let projected = soFar, method = &#x27;keine Historie&#x27;, lo = soFar, hi = soFar, share = 1
+  if (hist.length &gt;= 2) {
+    const shares = hist.map((h) =&gt; { const idx = Math.min(h.len, Math.round((dayIdx / L) * h.len)); return sum(h.a.slice(0, idx)) / sum(h.a) })
+    share = Math.max(0.05, sum(shares) / shares.length)
+    projected = soFar / share; method = `Tagesprofil aus ${hist.length} Perioden`
+    const totals = hist.map((h) =&gt; sum(h.a)), med = median(totals), spread = Math.max(0.08, mad(totals) * 1.4826 / (med || 1))
+    const rem = Math.max(0, projected - soFar); lo = soFar + rem * Math.max(0.5, 1 - 1.28 * spread * 1.3); hi = soFar + rem * (1 + 1.28 * spread * 1.3)
+  } else if (dayIdx &gt; 3) { projected = (soFar / dayIdx) * L; method = &#x27;linear (zu wenig Historie)&#x27;; lo = projected * 0.85; hi = projected * 1.15 }
+  const totals = periodTotals(doc), plan = planFor(doc, key)
+  const consIds = new Set(doc.accounts.filter((a) =&gt; a.role === &#x27;consumption&#x27;).map((a) =&gt; a.id))
+  const consPct = plan ? sum(plan.distribution.filter((d) =&gt; consIds.has(d.accountId)).map((d) =&gt; d.pct)) : 0
+  const base = plan ? baseIncome(totals, key, plan.baseMode) : 0, allowance = Math.round((base * consPct) / 100)
+  let light: &#x27;green&#x27; | &#x27;yellow&#x27; | &#x27;red&#x27; | &#x27;none&#x27; = &#x27;none&#x27;, msg = &#x27;Für eine Ampel fehlen Plan oder Konsumkonto.&#x27;
+  if (allowance &gt; 0) {
+    const r = projected / allowance
+    light = r &lt;= 0.95 ? &#x27;green&#x27; : r &lt;= 1.05 ? &#x27;yellow&#x27; : &#x27;red&#x27;
+    msg = light === &#x27;green&#x27; ? &#x27;Im Rahmen: die Hochrechnung liegt unter dem Konsumbudget.&#x27; : light === &#x27;yellow&#x27; ? &#x27;Aufpassen: die Hochrechnung liegt nahe am Konsumbudget.&#x27; : &#x27;Über Plan: die Hochrechnung überschreitet das Konsumbudget.&#x27;
+  }
+  const left = Math.max(0, L - dayIdx), dailyAllowance = allowance &gt; 0 &amp;&amp; left &gt; 0 ? Math.round(Math.max(0, allowance - soFar) / left) : null
+  return { key, label: monthLabel(key), day: dayIdx, days: L, soFarCents: Math.round(soFar), projectedCents: Math.round(projected), lowCents: Math.round(lo), highCents: Math.round(hi), method, allowanceCents: allowance, light, message: msg, dailyAllowanceCents: dailyAllowance }
+}
+
+// ---------- Muster: Wiederkehrende Zahlungen, Ausreißer ----------
+export function recurring(doc: Doc) {
+  const g = new Map&lt;string, Tx[]&gt;()
+  for (const t of doc.transactions) { if (t.kind !== &#x27;expense&#x27; &amp;&amp; t.kind !== &#x27;income&#x27;) continue; const k = (t.amountCents &lt; 0 ? &#x27;o:&#x27; : &#x27;i:&#x27;) + normMerchant(t.counterparty, t.purpose); if (k.length &lt; 4) continue; if (!g.has(k)) g.set(k, []); g.get(k)!.push(t) }
+  const out: any[] = []
+  for (const [k, l] of g) {
+    if (l.length &lt; 3) continue
+    const s = [...l].sort((a, b) =&gt; (a.date &lt; b.date ? -1 : 1)), gaps = s.slice(1).map((t, i) =&gt; diffDays(t.date, s[i]!.date)).filter((x) =&gt; x &gt; 0)
+    if (gaps.length &lt; 2) continue
+    const mg = median(gaps), per = [[7, &#x27;wöchentlich&#x27;], [14, &#x27;14-tägig&#x27;], [30.4, &#x27;monatlich&#x27;], [91, &#x27;vierteljährlich&#x27;], [365, &#x27;jährlich&#x27;]].find(([d]) =&gt; Math.abs(mg - (d as number)) / (d as number) &lt;= 0.18)
+    if (!per) continue
+    const amts = s.map((t) =&gt; Math.abs(t.amountCents)), med = median(amts), cv = med ? mad(amts) * 1.4826 / med : 1
+    const inBand = gaps.filter((x) =&gt; Math.abs(x - mg) / mg &lt;= 0.3).length / gaps.length
+    if (cv &gt; 0.25 || inBand &lt; 0.6) continue
+    const last = s[s.length - 1]!, prevAvg = median(amts.slice(0, -1))
+    out.push({ merchant: k.slice(2), direction: k[0] === &#x27;o&#x27; ? &#x27;out&#x27; : &#x27;in&#x27;, avgCents: Math.round(med), lastCents: Math.abs(last.amountCents), period: per[1], periodDays: per[0], count: s.length, lastDate: last.date, nextDate: addDays(last.date, Math.round(per[0] as number)), monthlyCents: Math.round(med * (30.4 / (per[0] as number))), changePct: prevAvg ? (Math.abs(last.amountCents) - prevAvg) / prevAvg : 0, confidence: Math.round(Math.min(1, inBand * (1 - cv)) * 100) / 100 })
+  }
+  return out.sort((a, b) =&gt; b.monthlyCents - a.monthlyCents)
+}
+export function anomalies(doc: Doc, range: Range) {
+  const out: { type: string; title: string; text: string; score: number; date?: string; cents?: number }[] = []
+  const br = categoryBreakdown(doc, { from: &#x27;2000-01-01&#x27;, to: todayISO() }), cur = periodKey(todayISO(), startDay(doc)), keys = br.keys
+  for (const c of br.items) {
+    const hist = c.monthly.map((v, i) =&gt; ({ v, k: keys[i]! })).filter((x) =&gt; x.k &lt; cur &amp;&amp; x.v &gt; 0)
+    if (hist.length &lt; 4) continue
+    const vals = hist.map((x) =&gt; x.v), m = median(vals), d = mad(vals) || m * 0.2 || 1
+    for (const h of hist) { if (h.k &lt; periodKey(range.from, startDay(doc)) || h.k &gt; periodKey(range.to, startDay(doc))) continue; const z = (0.6745 * (h.v - m)) / d; if (z &gt; 3 &amp;&amp; h.v - m &gt; 3000) out.push({ type: &#x27;category&#x27;, title: `${c.name} im ${monthLabel(h.k)} ungewöhnlich hoch`, text: `${(h.v / 100).toFixed(0)} € gegenüber üblich ca. ${(m / 100).toFixed(0)} € (robuster z-Wert ${z.toFixed(1)}).`, score: Math.min(10, z) * (h.v - m) / 1000, cents: h.v }) }
+  }
+  const by = new Map&lt;string, Tx[]&gt;(); for (const t of doc.transactions) if (t.kind === &#x27;expense&#x27;) { const k = normMerchant(t.counterparty, t.purpose); if (k) { if (!by.has(k)) by.set(k, []); by.get(k)!.push(t) } }
+  for (const [k, l] of by) {
+    if (l.length &lt; 5) continue
+    const a = l.map((t) =&gt; Math.abs(t.amountCents)), m = median(a), d = mad(a) || m * 0.15 || 1
+    for (const t of l) { if (t.date &lt; range.from || t.date &gt; range.to) continue; const z = (0.6745 * (Math.abs(t.amountCents) - m)) / d; if (z &gt; 3.5 &amp;&amp; Math.abs(t.amountCents) - m &gt; 2000) out.push({ type: &#x27;tx&#x27;, title: `Ungewöhnliche Zahlung: ${t.counterparty || k}`, text: `${(Math.abs(t.amountCents) / 100).toFixed(2)} € statt üblich ca. ${(m / 100).toFixed(0)} €.`, score: Math.min(10, z) * (Math.abs(t.amountCents) - m) / 1500, date: t.date, cents: t.amountCents }) }
+  }
+  return out.sort((a, b) =&gt; b.score - a.score).slice(0, 12)
+}
+export interface Insight { id: string; level: &#x27;good&#x27; | &#x27;info&#x27; | &#x27;warn&#x27; | &#x27;bad&#x27;; title: string; text: string; score: number; page?: string }
+export function insights(doc: Doc): Insight[] {
+  const out: Insight[] = [], today = todayISO(), sd = startDay(doc), cur = periodKey(today, sd)
+  const eur = (c: number) =&gt; (c / 100).toLocaleString(&#x27;de-DE&#x27;, { style: &#x27;currency&#x27;, currency: &#x27;EUR&#x27; })
+  if (!doc.transactions.length) return [{ id: &#x27;empty&#x27;, level: &#x27;info&#x27;, title: &#x27;Noch keine Daten&#x27;, text: &#x27;Lege unter Konten ein Konto an und importiere Umsätze oder verbinde eine Bank.&#x27;, score: 100, page: &#x27;accounts&#x27; }]
+  const fc = forecastPeriod(doc)
+  if (fc.allowanceCents &gt; 0) {
+    if (fc.light === &#x27;red&#x27;) out.push({ id: &#x27;fc&#x27;, level: &#x27;bad&#x27;, title: &#x27;Konsum liegt voraussichtlich über Plan&#x27;, text: `Hochrechnung ${eur(fc.projectedCents)} gegen Budget ${eur(fc.allowanceCents)} (${fc.method}).`, score: 90, page: &#x27;household&#x27; })
+    else if (fc.light === &#x27;yellow&#x27;) out.push({ id: &#x27;fc&#x27;, level: &#x27;warn&#x27;, title: &#x27;Konsum nähert sich dem Plan&#x27;, text: `Hochrechnung ${eur(fc.projectedCents)} gegen Budget ${eur(fc.allowanceCents)}.`, score: 60, page: &#x27;household&#x27; })
+    else out.push({ id: &#x27;fc&#x27;, level: &#x27;good&#x27;, title: &#x27;Konsum im Plan&#x27;, text: `Hochrechnung ${eur(fc.projectedCents)} gegen Budget ${eur(fc.allowanceCents)}.`, score: 20, page: &#x27;household&#x27; })
+  }
+  const lr = limitsReport(doc, { from: periodRange(cur, sd).from, to: today })
+  const m = lr.months[lr.months.length - 1]
+  for (const l of m?.limits ?? []) if (l.usage &gt; 1 &amp;&amp; l.limitCents &gt; 0) out.push({ id: &#x27;lim_&#x27; + l.categoryId, level: &#x27;bad&#x27;, title: `${l.name}: Limit überschritten`, text: `${eur(l.actualCents)} von ${eur(l.limitCents)} (${Math.round(l.usage * 100)} %).`, score: 70 + Math.min(20, (l.usage - 1) * 50), page: &#x27;household&#x27; })
+  else if (l.usage &gt; 0.85 &amp;&amp; l.limitCents &gt; 0 &amp;&amp; !m!.partial === false) out.push({ id: &#x27;lim_&#x27; + l.categoryId, level: &#x27;warn&#x27;, title: `${l.name}: ${Math.round(l.usage * 100)} % des Limits`, text: `${eur(l.actualCents)} von ${eur(l.limitCents)}.`, score: 50, page: &#x27;household&#x27; })
+  for (const d of m?.distribution ?? []) if (d.openCents &gt; 100 &amp;&amp; !m!.partial === false &amp;&amp; d.role !== &#x27;distribution&#x27;) out.push({ id: &#x27;dist_&#x27; + d.accountId, level: &#x27;info&#x27;, title: `Verteilung offen: ${d.name}`, text: `Soll ${eur(d.sollCents)}, bisher ${eur(d.istCents)}; offen ${eur(d.openCents)}.`, score: 45, page: &#x27;household&#x27; })
+  for (const a of anomalies(doc, { from: addDays(today, -60), to: today }).slice(0, 2)) out.push({ id: &#x27;an_&#x27; + a.title, level: &#x27;warn&#x27;, title: a.title, text: a.text, score: 40 + Math.min(30, a.score) })
+  for (const r of recurring(doc)) if (r.direction === &#x27;out&#x27; &amp;&amp; r.changePct &gt; 0.1 &amp;&amp; r.count &gt;= 4) out.push({ id: &#x27;rec_&#x27; + r.merchant, level: &#x27;info&#x27;, title: `${r.merchant}: Betrag gestiegen`, text: `Letzte Zahlung ${eur(r.lastCents)} statt üblich ${eur(r.avgCents)} (${r.period}).`, score: 35, page: &#x27;analysis&#x27; })
+  const unc = doc.transactions.filter((t) =&gt; t.kind === &#x27;expense&#x27; &amp;&amp; !t.categoryId).length
+  if (unc &gt; 0) out.push({ id: &#x27;unc&#x27;, level: &#x27;info&#x27;, title: `${unc} Ausgaben ohne Kategorie`, text: &#x27;Im Posteingang der Umsätze mit einem Klick zuordnen; ATLAS lernt daraus Regeln.&#x27;, score: 30 + Math.min(30, unc / 3), page: &#x27;transactions&#x27; })
+  const lastTx = doc.transactions.reduce((mx, t) =&gt; (t.date &gt; mx ? t.date : mx), &#x27;&#x27;)
+  if (lastTx &amp;&amp; diffDays(today, lastTx) &gt; 10) out.push({ id: &#x27;stale&#x27;, level: &#x27;warn&#x27;, title: &#x27;Daten sind nicht aktuell&#x27;, text: `Letzte Buchung vom ${lastTx.split(&#x27;-&#x27;).reverse().join(&#x27;.&#x27;)}. Bankdaten aktualisieren.`, score: 55, page: &#x27;accounts&#x27; })
+  const rc = reconcile(doc); if (rc.length) out.push({ id: &#x27;rec&#x27;, level: &#x27;warn&#x27;, title: &#x27;Kontoabgleich zeigt Lücken&#x27;, text: `${rc.length} Abweichung(en) zwischen Salden und Umsätzen. Möglicherweise fehlen Buchungen.`, score: 50, page: &#x27;accounts&#x27; })
+  const reserve = doc.accounts.filter((a) =&gt; a.role === &#x27;reserve&#x27;), plan = planFor(doc, cur)
+  if (reserve.length &amp;&amp; plan?.reserveTargetMonths) { const bal = makeBalanceFn(doc), res = sum(reserve.map((a) =&gt; bal(a.id, today).cents)), avg = overview(doc, { from: addDays(today, -180), to: today }).avgMonthlyExpense; if (avg &gt; 0) { const months = res / avg; out.push({ id: &#x27;reserve&#x27;, level: months &gt;= plan.reserveTargetMonths ? &#x27;good&#x27; : &#x27;info&#x27;, title: `Reserve deckt ${months.toFixed(1)} Monatsausgaben`, text: `Ziel laut Plan: ${plan.reserveTargetMonths} Monate.`, score: months &gt;= plan.reserveTargetMonths ? 15 : 40 }) } }
+  const perf = performance(doc); if (perf &amp;&amp; perf.stale &gt; 45) out.push({ id: &#x27;val&#x27;, level: &#x27;info&#x27;, title: &#x27;Depotbewertung veraltet&#x27;, text: `Letzter Kursstand vor ${perf.stale} Tagen. Aktuellen Depotwert unter Depot eintragen.`, score: 38, page: &#x27;portfolio&#x27; })
+  void holdings
+  return out.sort((a, b) =&gt; b.score - a.score)
+}
+</code></pre></body></html>

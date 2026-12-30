@@ -1,0 +1,54 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/renderer/pages/Cockpit.tsx</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../../index.html">Start</a> / Quellcode/src/renderer/pages/Cockpit.tsx</p><h1>Quellcode/src/renderer/pages/Cockpit.tsx</h1><p>7765 Bytes, SHA-256 2b711d88fffde2dbbfb9fc74ea92ad61b78c04c3184cdf32cdc29c5e9ddab7e9</p><p><a href="../../../../../raw/Quellcode/src/renderer/pages/Cockpit.tsx.txt">Rohtext</a></p><pre><code>import { Chart, axisCommon } from &#x27;../charts&#x27;
+import { Card, Empty, Kpi, Loading, useApp, useData } from &#x27;../ui&#x27;
+import { eur, eurE, pct, fmtDate } from &#x27;../api&#x27;
+const kE = (v: number) =&gt; (Math.abs(v) &gt;= 1000 ? (v / 1000).toLocaleString(&#x27;de-DE&#x27;, { maximumFractionDigits: 1 }) + &#x27; T€&#x27; : Math.round(v) + &#x27; €&#x27;)
+export default function Cockpit() {
+  const { range, nav, boot } = useApp(), r = { from: range.from, to: range.to }
+  const ov = useData&lt;any&gt;(&#x27;a.overview&#x27;, r), nw = useData&lt;any&gt;(&#x27;a.networth&#x27;, r), fc = useData&lt;any&gt;(&#x27;a.forecast&#x27;, {}), ins = useData&lt;any[]&gt;(&#x27;a.insights&#x27;, {}), cat = useData&lt;any&gt;(&#x27;a.categories&#x27;, r), lim = useData&lt;any&gt;(&#x27;a.limits&#x27;, r)
+  if (ov.loading &amp;&amp; !ov.data) return &lt;Loading /&gt;
+  const o = ov.data; if (!o) return &lt;Empty&gt;{ov.error}&lt;/Empty&gt;
+  const hasData = boot.accounts.length &gt; 0 &amp;&amp; o.txCount &gt; 0
+  const f = fc.data, s = o.snapshot
+  const lastLim = lim.data ? [...lim.data.months].reverse().find((m: any) =&gt; m.limits.length) : null
+  return &lt;&gt;
+    {!hasData &amp;&amp; &lt;Card title=&quot;Los geht’s&quot;&gt;&lt;div className=&quot;row&quot; style={{ gap: 28 }}&gt;{[[&#x27;1&#x27;, &#x27;Konto anlegen&#x27;, &#x27;Konten → Neues Konto. Namen und Rolle (Verteilung, Konsum, Investition, Reserve) wählst du selbst.&#x27;, &#x27;accounts&#x27;], [&#x27;2&#x27;, &#x27;Daten laden&#x27;, &#x27;Import &amp; Bank: Bank verbinden und „seit letztem Abruf aktualisieren“, oder CSV importieren.&#x27;, &#x27;sync&#x27;], [&#x27;3&#x27;, &#x27;Haushalt planen&#x27;, &#x27;Haushalt &amp; Limits: Verteilung und Limits in Prozent der Einnahmen festlegen.&#x27;, &#x27;household&#x27;]].map(([n, t, d, p]) =&gt; &lt;div key={n} style={{ flex: 1, minWidth: 220 }}&gt;&lt;h4&gt;{n}. {t}&lt;/h4&gt;&lt;p className=&quot;note&quot;&gt;{d}&lt;/p&gt;&lt;button className=&quot;btn ghost sm&quot; onClick={() =&gt; nav(p!)}&gt;Öffnen&lt;/button&gt;&lt;/div&gt;)}&lt;/div&gt;&lt;/Card&gt;}
+    &lt;div className=&quot;kpis&quot;&gt;
+      &lt;Kpi label=&quot;Gesamtvermögen&quot; value={eur(s.totalCents, { dec: 0 })} sub={`Depot ${eur(s.depotCents, { dec: 0 })}`} /&gt;
+      &lt;Kpi label=&quot;Liquidität&quot; value={eur(s.liquidCents, { dec: 0 })} sub=&quot;liquide Konten&quot; /&gt;
+      &lt;Kpi label=&quot;Einnahmen&quot; value={eur(o.incomeCents, { dec: 0 })} sub={range.label} tone=&quot;pos&quot; /&gt;
+      &lt;Kpi label=&quot;Ausgaben&quot; value={eur(o.expenseCents, { dec: 0 })} sub={`Ø ${eur(o.avgMonthlyExpense, { dec: 0 })} pro Monat`} /&gt;
+      &lt;Kpi label=&quot;Cashflow&quot; value={eur(o.netCents, { dec: 0, sign: true })} tone={o.netCents &gt;= 0 ? &#x27;pos&#x27; : &#x27;neg&#x27;} sub={`investiert ${eur(o.investedCents, { dec: 0 })}`} /&gt;
+      &lt;Kpi label=&quot;Sparquote&quot; value={pct(o.savingsRate, 0)} sub=&quot;(Einnahmen − Ausgaben) / Einnahmen&quot; /&gt;
+    &lt;/div&gt;
+    &lt;div className=&quot;grid g3&quot;&gt;
+      &lt;Card title=&quot;Vermögensverlauf&quot; right={&lt;span className=&quot;note&quot;&gt;Depot: Kurse bekannt oder geschätzt&lt;/span&gt;}&gt;
+        {nw.data &amp;&amp; nw.data.points.length &gt; 1 ? &lt;Chart height={290} option={{ legend: { top: 0, type: &#x27;scroll&#x27;, textStyle: { fontSize: 11 } }, xAxis: { type: &#x27;time&#x27;, ...axisCommon }, yAxis: { type: &#x27;value&#x27;, ...axisCommon, axisLabel: { ...axisCommon.axisLabel, formatter: kE } }, tooltip: { trigger: &#x27;axis&#x27;, valueFormatter: (v: number) =&gt; eurE(v, 0) }, series: nw.data.accounts.map((a: any, i: number) =&gt; ({ name: a.name, type: &#x27;line&#x27;, stack: &#x27;w&#x27;, areaStyle: { opacity: 0.55 }, showSymbol: false, lineStyle: { width: 1.2 }, data: nw.data.points.map((p: any) =&gt; [p.date, (p.per[a.id] ?? 0) / 100]) })) }} /&gt; : &lt;Empty&gt;Noch zu wenig Daten.&lt;/Empty&gt;}
+      &lt;/Card&gt;
+      &lt;Card title={f ? `Monatsende · ${f.label}` : &#x27;Monatsende&#x27;}&gt;
+        {f &amp;&amp; &lt;&gt;&lt;div style={{ fontSize: 15, marginBottom: 6 }}&gt;&lt;span className={&#x27;light &#x27; + f.light} /&gt;{f.message}&lt;/div&gt;
+          &lt;div className=&quot;kpi&quot; style={{ border: 0, padding: &#x27;4px 0&#x27; }}&gt;&lt;small&gt;Hochrechnung Ausgaben&lt;/small&gt;&lt;b&gt;{eur(f.projectedCents, { dec: 0 })}&lt;/b&gt;&lt;i&gt;Bandbreite {eur(f.lowCents, { dec: 0 })} bis {eur(f.highCents, { dec: 0 })}&lt;/i&gt;&lt;/div&gt;
+          {f.allowanceCents &gt; 0 &amp;&amp; &lt;&gt;&lt;div className=&quot;bar&quot; style={{ marginTop: 10 }}&gt;&lt;i className={f.soFarCents &gt; f.allowanceCents ? &#x27;over&#x27; : f.soFarCents &gt; f.allowanceCents * 0.85 ? &#x27;warn&#x27; : &#x27;&#x27;} style={{ width: Math.min(100, (f.soFarCents / f.allowanceCents) * 100) + &#x27;%&#x27; }} /&gt;&lt;/div&gt;&lt;div className=&quot;note&quot;&gt;Bisher {eur(f.soFarCents, { dec: 0 })} von {eur(f.allowanceCents, { dec: 0 })} Konsumbudget · Tag {f.day}/{f.days}{f.dailyAllowanceCents != null ? ` · noch ca. ${eur(f.dailyAllowanceCents, { dec: 0 })} pro Tag` : &#x27;&#x27;}&lt;/div&gt;&lt;/&gt;}
+          &lt;div className=&quot;note&quot;&gt;Methode: {f.method}&lt;/div&gt;&lt;/&gt;}
+      &lt;/Card&gt;
+    &lt;/div&gt;
+    &lt;div className=&quot;grid g3&quot;&gt;
+      &lt;Card title=&quot;Einnahmen und Ausgaben je Monat&quot;&gt;
+        &lt;Chart height={250} option={{ legend: { top: 0, textStyle: { fontSize: 11 } }, xAxis: { type: &#x27;category&#x27;, data: o.months.map((m: any) =&gt; m.key), ...axisCommon, axisLabel: { ...axisCommon.axisLabel, formatter: (v: string) =&gt; v.slice(2) } }, yAxis: { type: &#x27;value&#x27;, ...axisCommon, axisLabel: { ...axisCommon.axisLabel, formatter: kE } }, tooltip: { trigger: &#x27;axis&#x27;, valueFormatter: (v: number) =&gt; eurE(v, 0) }, series: [{ name: &#x27;Einnahmen&#x27;, type: &#x27;bar&#x27;, data: o.months.map((m: any) =&gt; m.income / 100), itemStyle: { color: &#x27;#2f6b4f&#x27; }, barMaxWidth: 22 }, { name: &#x27;Ausgaben&#x27;, type: &#x27;bar&#x27;, data: o.months.map((m: any) =&gt; m.expense / 100), itemStyle: { color: &#x27;#9b2c2c&#x27; }, barMaxWidth: 22 }, { name: &#x27;Netto&#x27;, type: &#x27;line&#x27;, data: o.months.map((m: any) =&gt; m.net / 100), itemStyle: { color: &#x27;#b99a4a&#x27; }, symbolSize: 5 }] }} /&gt;
+      &lt;/Card&gt;
+      &lt;Card title=&quot;Erkenntnisse&quot; right={&lt;span className=&quot;note&quot;&gt;{ins.data?.length ?? 0} Hinweise&lt;/span&gt;}&gt;
+        {(ins.data ?? []).slice(0, 6).map((i: any) =&gt; &lt;div key={i.id} className={&#x27;insight &#x27; + i.level}&gt;&lt;div className=&quot;ic&quot; /&gt;&lt;div&gt;&lt;b&gt;{i.title}&lt;/b&gt;&lt;span&gt;{i.text}&lt;/span&gt;{i.page &amp;&amp; &lt;&gt; &lt;a onClick={() =&gt; nav(i.page)}&gt;öffnen →&lt;/a&gt;&lt;/&gt;}&lt;/div&gt;&lt;/div&gt;)}
+        {!ins.data?.length &amp;&amp; &lt;Empty&gt;Keine Hinweise.&lt;/Empty&gt;}
+      &lt;/Card&gt;
+    &lt;/div&gt;
+    &lt;div className=&quot;grid g2&quot;&gt;
+      &lt;Card title=&quot;Ausgaben nach Kategorie&quot; right={&lt;a className=&quot;note&quot; style={{ cursor: &#x27;pointer&#x27; }} onClick={() =&gt; nav(&#x27;analysis&#x27;)}&gt;Details →&lt;/a&gt;}&gt;
+        {cat.data?.items.length ? &lt;Chart height={270} option={{ grid: { left: 130, right: 60, top: 6, bottom: 6 }, tooltip: { valueFormatter: (v: number) =&gt; eurE(v, 0) }, xAxis: { type: &#x27;value&#x27;, show: false }, yAxis: { type: &#x27;category&#x27;, inverse: true, data: cat.data.items.slice(0, 9).map((c: any) =&gt; c.name), axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: &#x27;#33405a&#x27;, fontSize: 12 } }, series: [{ type: &#x27;bar&#x27;, barWidth: 13, itemStyle: { color: &#x27;#14213d&#x27; }, data: cat.data.items.slice(0, 9).map((c: any) =&gt; c.cents / 100), label: { show: true, position: &#x27;right&#x27;, fontSize: 11, formatter: (p: any) =&gt; eurE(p.value, 0) } }] }} /&gt; : &lt;Empty&gt;Keine Ausgaben im Zeitraum.&lt;/Empty&gt;}
+      &lt;/Card&gt;
+      &lt;Card title={lastLim ? `Limits · ${lastLim.label}${lastLim.partial ? &#x27; (laufend)&#x27; : &#x27;&#x27;}` : &#x27;Limits&#x27;} right={&lt;a className=&quot;note&quot; style={{ cursor: &#x27;pointer&#x27; }} onClick={() =&gt; nav(&#x27;household&#x27;)}&gt;Haushalt →&lt;/a&gt;}&gt;
+        {lastLim ? &lt;table&gt;&lt;thead&gt;&lt;tr&gt;&lt;th&gt;Kategorie&lt;/th&gt;&lt;th className=&quot;r&quot;&gt;Limit&lt;/th&gt;&lt;th className=&quot;r&quot;&gt;Ist&lt;/th&gt;&lt;th style={{ width: 120 }}&gt;Auslastung&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;&lt;tbody&gt;{lastLim.limits.map((l: any) =&gt; &lt;tr key={l.categoryId}&gt;&lt;td&gt;{l.name}&lt;/td&gt;&lt;td className=&quot;r&quot;&gt;{eur(l.limitCents, { dec: 0 })}&lt;/td&gt;&lt;td className=&quot;r&quot;&gt;{eur(l.actualCents, { dec: 0 })}&lt;/td&gt;&lt;td&gt;&lt;div className=&quot;bar&quot;&gt;&lt;i className={l.usage &gt; 1 ? &#x27;over&#x27; : l.usage &gt; 0.85 ? &#x27;warn&#x27; : &#x27;&#x27;} style={{ width: Math.min(100, l.usage * 100) + &#x27;%&#x27; }} /&gt;&lt;/div&gt;&lt;span className={&#x27;note &#x27; + (l.usage &gt; 1 ? &#x27;neg&#x27; : &#x27;&#x27;)}&gt;{Math.round(l.usage * 100)} %&lt;/span&gt;&lt;/td&gt;&lt;/tr&gt;)}&lt;/tbody&gt;&lt;/table&gt; : &lt;Empty&gt;Noch kein Haushaltsplan. Lege ihn unter „Haushalt &amp; Limits“ an.&lt;/Empty&gt;}
+      &lt;/Card&gt;
+    &lt;/div&gt;
+    {o.unclassified &gt; 0 &amp;&amp; &lt;p className=&quot;note&quot;&gt;{o.unclassified} Buchungen warten im Posteingang auf eine Zuordnung · Datenstand letzte Buchung: {fmtDate(boot.accounts.length ? s.rows.reduce((m: string, r: any) =&gt; (r.lastTxDate &gt; m ? r.lastTxDate : m), &#x27;&#x27;) : &#x27;&#x27;)}&lt;/p&gt;}
+  &lt;/&gt;
+}
+</code></pre></body></html>

@@ -1,0 +1,41 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/shared/errors.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/shared/errors.ts</p><h1>Quellcode/src/shared/errors.ts</h1><p>6616 Bytes, SHA-256 b29e6c136a9c0f4edd8663b36e2b40cf20e8adef174f0772ad9b6122f4bbf57a</p><p><a href="../../../../raw/Quellcode/src/shared/errors.ts.txt">Rohtext</a></p><pre><code>// Fehlercodes: einzige Quelle der Wahrheit. TUTORIAL.md wird daraus automatisch erzeugt (npm run docs).
+export interface ErrDef { code: string; title: string; meaning: string; fix: string }
+export const ERRORS: ErrDef[] = [
+  { code: &#x27;ATL-1001&#x27;, title: &#x27;Falsches Master-Passwort&#x27;, meaning: &#x27;Das eingegebene Passwort entschlüsselt den Datenschlüssel nicht.&#x27;, fix: &#x27;Tippfehler prüfen (Umschalt-/Feststelltaste, Tastaturlayout). Alternativ „Passwort vergessen“ und den Wiederherstellungsschlüssel verwenden.&#x27; },
+  { code: &#x27;ATL-1002&#x27;, title: &#x27;Wiederherstellungsschlüssel ungültig&#x27;, meaning: &#x27;Der Schlüssel passt nicht zu diesem Profil.&#x27;, fix: &#x27;Schlüssel genau wie ausgedruckt eingeben (Bindestriche egal). Prüfen, ob es das richtige Profil (echt/Demo) ist.&#x27; },
+  { code: &#x27;ATL-1003&#x27;, title: &#x27;Datendatei beschädigt&#x27;, meaning: &#x27;Die verschlüsselte Datei ist unvollständig oder verändert (Integritätsprüfung fehlgeschlagen).&#x27;, fix: &#x27;Unter Einstellungen → Sicherung die letzte Sicherung wiederherstellen. Die Dateien liegen in %APPDATA%\\ATLAS\\backups.&#x27; },
+  { code: &#x27;ATL-1004&#x27;, title: &#x27;Passwort zu schwach&#x27;, meaning: &#x27;Das neue Master-Passwort ist kürzer als 10 Zeichen.&#x27;, fix: &#x27;Eine längere Passphrase wählen, z. B. vier zufällige Wörter.&#x27; },
+  { code: &#x27;ATL-1005&#x27;, title: &#x27;Profil existiert nicht&#x27;, meaning: &#x27;Für dieses Profil wurde noch keine Datendatei angelegt.&#x27;, fix: &#x27;Einrichtung durchführen (Erststart-Assistent).&#x27; },
+  { code: &#x27;ATL-1006&#x27;, title: &#x27;Gesperrt&#x27;, meaning: &#x27;ATLAS ist gesperrt (Zeitüberschreitung oder manuell).&#x27;, fix: &#x27;Mit dem Master-Passwort neu anmelden.&#x27; },
+  { code: &#x27;ATL-2001&#x27;, title: &#x27;CSV nicht lesbar&#x27;, meaning: &#x27;Die Datei enthält keine erkennbare Tabelle.&#x27;, fix: &#x27;Datei im Texteditor öffnen. Es muss eine Kopfzeile geben. Trennzeichen ; , oder Tab werden erkannt.&#x27; },
+  { code: &#x27;ATL-2002&#x27;, title: &#x27;Spalten nicht zugeordnet&#x27;, meaning: &#x27;Für Datum und Betrag konnte keine Spalte gefunden werden.&#x27;, fix: &#x27;Im Import-Assistenten Datum- und Betragsspalte manuell wählen.&#x27; },
+  { code: &#x27;ATL-2003&#x27;, title: &#x27;Keine gültigen Zeilen&#x27;, meaning: &#x27;Alle Zeilen hatten ein ungültiges Datum oder einen ungültigen Betrag.&#x27;, fix: &#x27;Datumsformat (TT.MM.JJJJ oder JJJJ-MM-TT) und Betragsformat prüfen; Zuordnung korrigieren.&#x27; },
+  { code: &#x27;ATL-2004&#x27;, title: &#x27;Konto fehlt&#x27;, meaning: &#x27;Beim Import wurde kein Zielkonto gewählt.&#x27;, fix: &#x27;Zuerst unter Konten ein Konto anlegen und beim Import auswählen.&#x27; },
+  { code: &#x27;ATL-3001&#x27;, title: &#x27;YAXI-Schlüssel fehlen&#x27;, meaning: &#x27;Key-ID oder Secret für YAXI sind nicht hinterlegt.&#x27;, fix: &#x27;Einstellungen → Bankanbindung: YAXI_KEY_ID und YAXI_SECRET_KEY eintragen.&#x27; },
+  { code: &#x27;ATL-3101&#x27;, title: &#x27;Bank-Zugangsdaten abgelehnt&#x27;, meaning: &#x27;Die Bank hat Anmeldename oder Passwort/PIN nicht akzeptiert.&#x27;, fix: &#x27;Zugangsdaten unter Konten → Bankverbindung neu eintragen. Bei der Bank-Webseite prüfen, ob der Zugang gesperrt ist. Nicht mehrfach hintereinander probieren.&#x27; },
+  { code: &#x27;ATL-3102&#x27;, title: &#x27;Bestätigung abgebrochen oder abgelaufen&#x27;, meaning: &#x27;Die Freigabe in der Bank-App erfolgte nicht rechtzeitig oder wurde abgelehnt.&#x27;, fix: &#x27;Aktualisierung erneut starten und die Freigabe in der Bank-App innerhalb von 5 Minuten bestätigen.&#x27; },
+  { code: &#x27;ATL-3103&#x27;, title: &#x27;Bank verlangt Weiterleitung&#x27;, meaning: &#x27;Diese Bank nutzt einen Redirect-Ablauf, der noch nicht unterstützt wird.&#x27;, fix: &#x27;Vorübergehend CSV-Import nutzen und die Bank melden/abwarten.&#x27; },
+  { code: &#x27;ATL-3104&#x27;, title: &#x27;Netzwerkfehler&#x27;, meaning: &#x27;Der Dienst YAXI oder die Bank war nicht erreichbar.&#x27;, fix: &#x27;Internetverbindung prüfen, später erneut versuchen.&#x27; },
+  { code: &#x27;ATL-3105&#x27;, title: &#x27;Zeitraum von der Bank abgelehnt&#x27;, meaning: &#x27;Die Bank liefert die angefragte Historie nicht.&#x27;, fix: &#x27;ATLAS versucht automatisch kürzere Zeiträume. Bleibt es dabei, Zeitraum manuell kürzen.&#x27; },
+  { code: &#x27;ATL-3106&#x27;, title: &#x27;Unerwartete Bankantwort&#x27;, meaning: &#x27;YAXI lieferte ein unbekanntes Format.&#x27;, fix: &#x27;Einstellungen → Diagnose öffnen und den Fehlertext (ohne Zugangsdaten) weitergeben.&#x27; },
+  { code: &#x27;ATL-3107&#x27;, title: &#x27;Bankabruf teilweise fehlgeschlagen&#x27;, meaning: &#x27;Konten oder Salden kamen an, Umsätze eines Kontos jedoch nicht.&#x27;, fix: &#x27;Abruf wiederholen; bleibt das Konto leer, Umsätze per CSV nachladen.&#x27; },
+  { code: &#x27;ATL-4001&#x27;, title: &#x27;KI-Schlüssel fehlt&#x27;, meaning: &#x27;Für den gewählten KI-Anbieter ist kein API-Schlüssel hinterlegt.&#x27;, fix: &#x27;Einstellungen → KI: API-Schlüssel eintragen.&#x27; },
+  { code: &#x27;ATL-4002&#x27;, title: &#x27;KI-Anfrage abgelehnt&#x27;, meaning: &#x27;Der Anbieter hat die Anfrage zurückgewiesen (Schlüssel ungültig, Guthaben leer oder Modellname falsch).&#x27;, fix: &#x27;Schlüssel, Guthaben und Modellname prüfen.&#x27; },
+  { code: &#x27;ATL-4003&#x27;, title: &#x27;KI-Limit erreicht&#x27;, meaning: &#x27;Zu viele Anfragen (Rate-Limit).&#x27;, fix: &#x27;Kurz warten und erneut versuchen.&#x27; },
+  { code: &#x27;ATL-4004&#x27;, title: &#x27;KI nicht erreichbar&#x27;, meaning: &#x27;Netzwerkfehler zum KI-Anbieter.&#x27;, fix: &#x27;Internetverbindung prüfen.&#x27; },
+  { code: &#x27;ATL-5001&#x27;, title: &#x27;PDF konnte nicht erzeugt werden&#x27;, meaning: &#x27;Beim Erstellen des Berichts ist ein Fehler aufgetreten.&#x27;, fix: &#x27;Berichtsordner prüfen (Schreibrechte) und erneut versuchen.&#x27; },
+  { code: &#x27;ATL-6001&#x27;, title: &#x27;Datenbank-Migration fehlgeschlagen&#x27;, meaning: &#x27;Ein Update konnte die Datenstruktur nicht umstellen. Es wurde automatisch zurückgerollt.&#x27;, fix: &#x27;Das vor der Migration angelegte Backup (backups\\pre-migrate-*) bleibt erhalten. Bitte Fehlertext weitergeben.&#x27; },
+  { code: &#x27;ATL-6002&#x27;, title: &#x27;Daten stammen aus neuerer Version&#x27;, meaning: &#x27;Die Datei wurde von einer neueren ATLAS-Version angelegt.&#x27;, fix: &#x27;ATLAS auf die neueste Version aktualisieren. Ältere Programmversionen öffnen neuere Daten absichtlich nicht.&#x27; },
+  { code: &#x27;ATL-6003&#x27;, title: &#x27;Speichern fehlgeschlagen&#x27;, meaning: &#x27;Die Datendatei konnte nicht geschrieben werden (Platte voll, Schreibschutz, Virenscanner).&#x27;, fix: &#x27;Freien Speicher und Schreibrechte für %APPDATA%\\ATLAS prüfen.&#x27; },
+  { code: &#x27;ATL-6004&#x27;, title: &#x27;Sicherung nicht gefunden&#x27;, meaning: &#x27;Die gewählte Sicherungsdatei existiert nicht oder ist leer.&#x27;, fix: &#x27;Anderen Sicherungsstand wählen.&#x27; },
+  { code: &#x27;ATL-9001&#x27;, title: &#x27;Unerwarteter Fehler&#x27;, meaning: &#x27;Ein nicht vorgesehener Fehler ist aufgetreten.&#x27;, fix: &#x27;Einstellungen → Diagnose öffnen, Fehlertext kopieren (enthält keine Zugangsdaten).&#x27; }
+]
+export class AtlasError extends Error {
+  code: string; hint: string
+  constructor(code: string, detail?: string) {
+    const d = ERRORS.find((e) =&gt; e.code === code) ?? ERRORS[ERRORS.length - 1]!
+    super(detail ? `${d.title}: ${detail}` : d.title)
+    this.code = d.code; this.hint = d.fix
+  }
+}
+</code></pre></body></html>

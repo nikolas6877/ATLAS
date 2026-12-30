@@ -1,0 +1,158 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/main/ipc.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/main/ipc.ts</p><h1>Quellcode/src/main/ipc.ts</h1><p>24369 Bytes, SHA-256 e83aaa972f107d461530c80b1e42e4e918ba9f6f5909327acfb9b8a920099489</p><p><a href="../../../../raw/Quellcode/src/main/ipc.ts.txt">Rohtext</a></p><pre><code>import * as fs from &#x27;node:fs&#x27;
+import * as path from &#x27;node:path&#x27;
+import type { Doc, Range } from &#x27;../shared/types&#x27;
+import { AtlasError } from &#x27;../shared/errors&#x27;
+import { Store } from &#x27;./store&#x27;
+import { checkPasswordStrength } from &#x27;./vault&#x27;
+import * as C from &#x27;../core/finance&#x27;
+import * as A from &#x27;../core/analytics&#x27;
+import * as P from &#x27;../core/portfolio&#x27;
+import * as F from &#x27;../core/future&#x27;
+import { analyzeCsv, mapRows, parseTradeRepublic, ParsedRow } from &#x27;../core/importers&#x27;
+import { buildDemo } from &#x27;../core/demo&#x27;
+import { addMonths, todayISO } from &#x27;../core/dates&#x27;
+import { runSync, searchBanks, mapError } from &#x27;./yaxi&#x27;
+import { chatTurn } from &#x27;./ai&#x27;
+import { buildReport, defaultKey } from &#x27;./reports&#x27;
+
+export interface Host { dir: string; send(ch: string, payload: any): void; pickOpen(opts: any): Promise&lt;{ path: string } | null&gt;; pickSave(opts: any): Promise&lt;string | null&gt;; printPdf(html: string): Promise&lt;Buffer&gt;; open(p: string): void; assets: { logo: string; fontCss: string }; docsDir: string; version: string }
+export function createApi(host: Host) {
+  const cfgFile = path.join(host.dir, &#x27;config.json&#x27;)
+  const readCfg = (): any =&gt; { try { return JSON.parse(fs.readFileSync(cfgFile, &#x27;utf8&#x27;)) } catch { return {} } }
+  const writeCfg = (c: any) =&gt; { fs.mkdirSync(host.dir, { recursive: true }); fs.writeFileSync(cfgFile, JSON.stringify(c, null, 2)) }
+  const stores = { real: new Store(host.dir, &#x27;real&#x27;, () =&gt; readCfg().backupDir ?? &#x27;&#x27;), demo: new Store(host.dir, &#x27;demo&#x27;, () =&gt; readCfg().backupDir ? path.join(readCfg().backupDir, &#x27;demo&#x27;) : &#x27;&#x27;) }
+  let active: &#x27;real&#x27; | &#x27;demo&#x27; | null = null, last = Date.now()
+  const pending = new Map&lt;string, { filename: string; text: string; analysis: ReturnType&lt;typeof analyzeCsv&gt; }&gt;()
+  const jobs = new Map&lt;string, { cancel: boolean; resolver?: (v: string) =&gt; void }&gt;()
+  const logLines: string[] = []
+  const log = (m: string) =&gt; { logLines.push(`${new Date().toISOString()} ${m}`); if (logLines.length &gt; 300) logLines.shift(); try { fs.appendFileSync(path.join(host.dir, &#x27;atlas.log&#x27;), m + &#x27;\n&#x27;) } catch { /* egal */ } }
+  const st = () =&gt; { if (!active || !stores[active].doc) throw new AtlasError(&#x27;ATL-1006&#x27;); return stores[active] }
+  const doc = (): Doc =&gt; st().doc!
+  const save = () =&gt; st().touch()
+  const rng = (a: any): Range =&gt; ({ from: a?.from ?? addMonths(todayISO(), -12), to: a?.to ?? todayISO() })
+  const euro = (c: number) =&gt; Math.round(c) / 100
+  const decode = (buf: Buffer) =&gt; { const u = buf.toString(&#x27;utf8&#x27;); return u.includes(&#x27;\uFFFD&#x27;) ? new TextDecoder(&#x27;windows-1252&#x27;).decode(buf) : u }
+  const strip = (d: Doc) =&gt; ({ accounts: d.accounts, categories: d.categories, incomeSources: d.incomeSources, settings: d.settings, plans: d.plans, epochs: d.epochs, events: d.events, securities: d.securities, templates: d.reportTemplates, profile: d.meta.profile, connections: d.connections.map((c) =&gt; ({ ...c, hasLogin: !!d.secrets.logins[c.id] })), scenarios: d.scenarios, rulesCount: d.rules.length })
+
+  const h: Record&lt;string, (a: any) =&gt; any | Promise&lt;any&gt;&gt; = {
+    &#x27;app.status&#x27;: () =&gt; ({ version: host.version, dataDir: host.dir, profiles: { real: stores.real.exists(), demo: stores.demo.exists() }, active, today: todayISO(), lastProfile: readCfg().lastProfile ?? &#x27;real&#x27; }),
+    &#x27;ping&#x27;: () =&gt; ({ ok: true }),
+    &#x27;auth.setup&#x27;: (a) =&gt; { const s = stores[a.profile ?? &#x27;real&#x27; as &#x27;real&#x27;]; if (s.exists()) throw new AtlasError(&#x27;ATL-9001&#x27;, &#x27;Profil existiert bereits&#x27;); const rec = s.create(a.password); active = a.profile ?? &#x27;real&#x27;; writeCfg({ ...readCfg(), lastProfile: active }); return { recoveryKey: rec } },
+    &#x27;auth.unlock&#x27;: (a) =&gt; { const s = stores[a.profile as &#x27;real&#x27; | &#x27;demo&#x27;]; s.unlock(a.password); active = a.profile; writeCfg({ ...readCfg(), lastProfile: active }); last = Date.now(); return { ok: true } },
+    &#x27;auth.recover&#x27;: (a) =&gt; { const s = stores[a.profile as &#x27;real&#x27; | &#x27;demo&#x27;]; s.unlockWithRecovery(a.recoveryKey, a.newPassword); active = a.profile; return { ok: true } },
+    &#x27;auth.demo&#x27;: () =&gt; { const s = stores.demo; if (!s.exists()) s.create(&#x27;demo-passwort-123&#x27;, () =&gt; buildDemo()); else s.unlock(&#x27;demo-passwort-123&#x27;); active = &#x27;demo&#x27;; return { ok: true } },
+    &#x27;auth.lock&#x27;: () =&gt; { if (active) stores[active].lock(); active = null; return { ok: true } },
+    &#x27;auth.change&#x27;: (a) =&gt; { st().changePassword(a.oldPw, a.newPw); return { ok: true } },
+    &#x27;auth.newRecovery&#x27;: (a) =&gt; ({ recoveryKey: st().newRecovery(a.password) }),
+    &#x27;auth.strength&#x27;: (a) =&gt; ({ score: checkPasswordStrength(a.password ?? &#x27;&#x27;) }),
+    &#x27;boot&#x27;: () =&gt; strip(doc()),
+    &#x27;settings.set&#x27;: (a) =&gt; { const d = doc(); d.settings = { ...d.settings, ...a, ai: { ...d.settings.ai, ...(a.ai ?? {}) }, taxes: { ...d.settings.taxes, ...(a.taxes ?? {}) } }; if (a.backupDir !== undefined) writeCfg({ ...readCfg(), backupDir: a.backupDir }); save(); return d.settings },
+    &#x27;secrets.status&#x27;: () =&gt; { const s = doc().secrets; return { yaxi: !!(s.yaxiKeyId &amp;&amp; s.yaxiSecret), yaxiKeyId: s.yaxiKeyId ? s.yaxiKeyId.slice(0, 6) + &#x27;…&#x27; : &#x27;&#x27;, anthropic: !!s.aiKeys.anthropic, openai: !!s.aiKeys.openai } },
+    &#x27;secrets.set&#x27;: (a) =&gt; { const s = doc().secrets; if (a.yaxiKeyId !== undefined &amp;&amp; a.yaxiKeyId !== &#x27;&#x27;) s.yaxiKeyId = a.yaxiKeyId.trim(); if (a.yaxiSecret) s.yaxiSecret = a.yaxiSecret.trim(); if (a.anthropic !== undefined) s.aiKeys.anthropic = a.anthropic.trim() || undefined; if (a.openai !== undefined) s.aiKeys.openai = a.openai.trim() || undefined; save(); return h[&#x27;secrets.status&#x27;]!({}) },
+    &#x27;secrets.importEnv&#x27;: () =&gt; { const f = path.join(host.dir, &#x27;import.env&#x27;); if (!fs.existsSync(f)) return { found: false }; const kv: Record&lt;string, string&gt; = {}; for (const l of fs.readFileSync(f, &#x27;utf8&#x27;).split(/\r?\n/)) { const m = /^\s*([A-Z_]+)\s*=\s*(.*)\s*$/.exec(l); if (m) kv[m[1]!] = m[2]!.replace(/^[&quot;&#x27;]|[&quot;&#x27;]$/g, &#x27;&#x27;) } if (kv.YAXI_KEY_ID &amp;&amp; kv.YAXI_SECRET_KEY) { const s = doc().secrets; s.yaxiKeyId = kv.YAXI_KEY_ID; s.yaxiSecret = kv.YAXI_SECRET_KEY; save(); fs.rmSync(f, { force: true }); return { found: true, imported: true } } return { found: true, imported: false } },
+    // Konten
+    &#x27;accounts.save&#x27;: (a) =&gt; { const d = doc(); const i = d.accounts.findIndex((x) =&gt; x.id === a.id); const acc = { type: &#x27;checking&#x27;, role: &#x27;other&#x27;, currency: &#x27;EUR&#x27;, createdAt: new Date().toISOString(), ...(i &gt;= 0 ? d.accounts[i] : {}), ...a, id: a.id ?? C.uid(), needsSetup: false }; if (i &gt;= 0) d.accounts[i] = acc; else d.accounts.push(acc); C.detectTransfers(d); C.audit(d, &#x27;account.save&#x27;, { id: acc.id }); save(); return acc },
+    &#x27;accounts.archive&#x27;: (a) =&gt; { const x = doc().accounts.find((c) =&gt; c.id === a.id); if (x) x.archived = !x.archived; save(); return { ok: true } },
+    &#x27;accounts.balance&#x27;: (a) =&gt; { const d = doc(); d.balances = d.balances.filter((b) =&gt; !(b.accountId === a.accountId &amp;&amp; b.date === a.date)); d.balances.push({ id: C.uid(), accountId: a.accountId, date: a.date, cents: Math.round(a.eur * 100), source: &#x27;manual&#x27; }); save(); return { ok: true } },
+    &#x27;accounts.balances&#x27;: (a) =&gt; doc().balances.filter((b) =&gt; b.accountId === a.accountId).sort((x, y) =&gt; (x.date &lt; y.date ? 1 : -1)),
+    // Buchungen
+    &#x27;tx.list&#x27;: (a) =&gt; {
+      const d = doc(), q = (a.q ?? &#x27;&#x27;).toLowerCase(), cats = a.categoryId ? new Set(C.childrenOf(d, a.categoryId)) : null
+      let rows = d.transactions.filter((t) =&gt; (!a.accountId || t.accountId === a.accountId) &amp;&amp; (!a.kind || t.kind === a.kind) &amp;&amp; (!a.from || t.date &gt;= a.from) &amp;&amp; (!a.to || t.date &lt;= a.to) &amp;&amp; (!cats || (t.categoryId &amp;&amp; cats.has(t.categoryId))) &amp;&amp; (!a.unclassified || (t.kind === &#x27;expense&#x27; &amp;&amp; !t.categoryId) || (t.kind === &#x27;transfer&#x27; &amp;&amp; !t.transferToAccountId &amp;&amp; !t.sec)) &amp;&amp; (!q || `${t.counterparty} ${t.purpose} ${t.note ?? &#x27;&#x27;}`.toLowerCase().includes(q)))
+      if (a.sort === &#x27;amount&#x27;) rows = [...rows].sort((x, y) =&gt; Math.abs(y.amountCents) - Math.abs(x.amountCents))
+      const size = a.size ?? 100, page = a.page ?? 0
+      return { total: rows.length, sumCents: rows.reduce((s, t) =&gt; s + C.net(t), 0), rows: rows.slice(page * size, (page + 1) * size).map((t) =&gt; ({ ...t, net: C.net(t), account: C.accountName(d, t.accountId), toAccount: t.transferToAccountId ? C.accountName(d, t.transferToAccountId) : null })) }
+    },
+    &#x27;tx.update&#x27;: (a) =&gt; { const d = doc(), t = d.transactions.find((x) =&gt; x.id === a.id); if (!t) return { ok: false }; const p = a.patch ?? {}; let learned = 0
+      if (&#x27;categoryId&#x27; in p) { t.categoryId = p.categoryId; t.manual = { ...t.manual, category: true }; if (a.learn &amp;&amp; p.categoryId) learned = C.learnRule(d, t.id, p.categoryId) }
+      if (&#x27;kind&#x27; in p) { t.kind = p.kind; t.manual = { ...t.manual, kind: true } }
+      for (const k of [&#x27;incomeSourceId&#x27;, &#x27;note&#x27;, &#x27;oneOff&#x27;, &#x27;splits&#x27;, &#x27;tags&#x27;, &#x27;counterparty&#x27;, &#x27;purpose&#x27;] as const) if (k in p) (t as any)[k] = p[k]
+      C.audit(d, &#x27;tx.update&#x27;, { id: t.id, p }); save(); return { ok: true, learned } },
+    &#x27;tx.bulk&#x27;: (a) =&gt; { const d = doc(), ids = new Set&lt;string&gt;(a.ids); let n = 0; for (const t of d.transactions) if (ids.has(t.id)) { if (&#x27;categoryId&#x27; in a.patch) { t.categoryId = a.patch.categoryId; t.manual = { ...t.manual, category: true } } if (&#x27;kind&#x27; in a.patch) { t.kind = a.patch.kind; t.manual = { ...t.manual, kind: true } } if (&#x27;incomeSourceId&#x27; in a.patch) t.incomeSourceId = a.patch.incomeSourceId; n++ } C.audit(d, &#x27;tx.bulk&#x27;, { n }); save(); return { n } },
+    &#x27;tx.add&#x27;: (a) =&gt; { const t = C.addManualTx(doc(), { accountId: a.accountId, date: a.date, cents: Math.round(a.eur * 100), counterparty: a.counterparty ?? &#x27;&#x27;, purpose: a.purpose, kind: a.kind, categoryId: a.categoryId, incomeSourceId: a.incomeSourceId, note: a.note }); save(); return t },
+    &#x27;tx.delete&#x27;: (a) =&gt; { const d = doc(), ids = new Set&lt;string&gt;(a.ids); const n = d.transactions.length; d.transactions = d.transactions.filter((t) =&gt; !ids.has(t.id)); C.audit(d, &#x27;tx.delete&#x27;, { n: n - d.transactions.length }); save(); return { n: n - d.transactions.length } },
+    &#x27;tx.unpair&#x27;: (a) =&gt; { C.unpair(doc(), a.id); save(); return { ok: true } },
+    &#x27;tx.pair&#x27;: (a) =&gt; { C.pairTransfer(doc(), a.outId, a.inId); save(); return { ok: true } },
+    &#x27;tx.suggestions&#x27;: () =&gt; { const d = doc(); return C.suggestTransfers(d).slice(0, 30).map((s) =&gt; ({ ...s, from: C.accountName(d, s.fromAccountId), to: C.accountName(d, s.toAccountId), eur: euro(s.cents) })) },
+    // Kategorien / Regeln
+    &#x27;cat.save&#x27;: (a) =&gt; { const d = doc(), i = d.categories.findIndex((c) =&gt; c.id === a.id); const c = { id: a.id ?? &#x27;c_&#x27; + C.uid().slice(0, 8), name: a.name, parentId: a.parentId ?? null }; if (i &gt;= 0) d.categories[i] = { ...d.categories[i]!, ...c }; else d.categories.push(c); save(); return c },
+    &#x27;cat.delete&#x27;: (a) =&gt; { const d = doc(); const ids = new Set(C.childrenOf(d, a.id)); d.categories = d.categories.filter((c) =&gt; !ids.has(c.id)); for (const t of d.transactions) if (t.categoryId &amp;&amp; ids.has(t.categoryId)) t.categoryId = null; d.rules = d.rules.filter((r) =&gt; !r.categoryId || !ids.has(r.categoryId)); save(); return { ok: true } },
+    &#x27;src.save&#x27;: (a) =&gt; { const d = doc(), i = d.incomeSources.findIndex((s) =&gt; s.id === a.id); const s = { id: a.id ?? &#x27;inc_&#x27; + C.uid().slice(0, 8), name: a.name, countsForBase: !!a.countsForBase }; if (i &gt;= 0) d.incomeSources[i] = s; else d.incomeSources.push(s); save(); return s },
+    &#x27;rules.list&#x27;: () =&gt; doc().rules.filter((r) =&gt; r.learned || !r.id.startsWith(&#x27;r_def_&#x27;)).concat(doc().rules.filter((r) =&gt; r.id.startsWith(&#x27;r_def_&#x27;) &amp;&amp; !r.learned)).slice(0, 600),
+    &#x27;rules.save&#x27;: (a) =&gt; { const d = doc(), i = d.rules.findIndex((r) =&gt; r.id === a.id); const r = { priority: 50, field: &#x27;any&#x27;, op: &#x27;contains&#x27;, ...a, id: a.id ?? C.uid() }; if (i &gt;= 0) d.rules[i] = r; else d.rules.push(r); save(); return r },
+    &#x27;rules.delete&#x27;: (a) =&gt; { const d = doc(); d.rules = d.rules.filter((r) =&gt; r.id !== a.id); save(); return { ok: true } },
+    &#x27;rules.reapply&#x27;: (a) =&gt; { const n = C.reapplyRules(doc(), !a?.all); save(); return { n } },
+    // Import
+    &#x27;import.pick&#x27;: async () =&gt; { const f = await host.pickOpen({ title: &#x27;CSV-Datei wählen&#x27;, filters: [{ name: &#x27;CSV&#x27;, extensions: [&#x27;csv&#x27;, &#x27;txt&#x27;] }] }); if (!f) return null; const text = decode(fs.readFileSync(f.path)), analysis = analyzeCsv(text), id = C.uid(); pending.set(id, { filename: path.basename(f.path), text, analysis })
+      return { id, filename: path.basename(f.path), profile: analysis.profile, header: analysis.header, sample: analysis.body.slice(0, 8), rows: analysis.body.length, mapping: doc().importProfiles[analysis.signature] ?? analysis.mapping, signature: analysis.signature } },
+    &#x27;import.preview&#x27;: (a) =&gt; { const p = pending.get(a.id); if (!p) throw new AtlasError(&#x27;ATL-2001&#x27;); if (!a.accountId) throw new AtlasError(&#x27;ATL-2004&#x27;); const r: { parsed: ParsedRow[]; bad: number; pending?: number } = p.analysis.profile === &#x27;trade_republic&#x27; ? parseTradeRepublic(p.analysis.header, p.analysis.body) : mapRows(p.analysis.body, a.mapping); const c = C.previewImport(doc(), a.accountId, r.parsed); return { ...c, bad: r.bad, pending: r.pending ?? 0, total: r.parsed.length, first: r.parsed.slice(0, 6).map((x) =&gt; ({ date: x.date, eur: euro(x.cents), who: x.counterparty, why: x.purpose.slice(0, 50) })) } },
+    &#x27;import.commit&#x27;: (a) =&gt; { const p = pending.get(a.id); if (!p) throw new AtlasError(&#x27;ATL-2001&#x27;); if (!a.accountId) throw new AtlasError(&#x27;ATL-2004&#x27;); const d = doc(), r = p.analysis.profile === &#x27;trade_republic&#x27; ? parseTradeRepublic(p.analysis.header, p.analysis.body) : mapRows(p.analysis.body, a.mapping); if (p.analysis.profile === &#x27;generic&#x27;) d.importProfiles[p.analysis.signature] = a.mapping; const res = C.commitImport(d, a.accountId, r.parsed, { source: &#x27;csv&#x27;, filename: p.filename, profile: p.analysis.profile }); pending.delete(a.id); save(); return res },
+    &#x27;import.undo&#x27;: (a) =&gt; { const n = C.undoImport(doc(), a.batchId); save(); return { n } },
+    &#x27;import.history&#x27;: () =&gt; doc().imports.slice().reverse().map((b) =&gt; ({ ...b, txIds: undefined, account: C.accountName(doc(), b.accountId) })),
+    // Bank
+    &#x27;conn.save&#x27;: (a) =&gt; { const d = doc(), i = d.connections.findIndex((c) =&gt; c.id === a.id); const c = { id: a.id ?? C.uid(), name: a.name ?? a.displayName, yaxiId: a.yaxiId, displayName: a.displayName, userLabel: a.userLabel, passLabel: a.passLabel, saveCredentials: a.saveCredentials !== false, lastSyncAt: i &gt;= 0 ? d.connections[i]!.lastSyncAt : undefined }; if (i &gt;= 0) d.connections[i] = c; else d.connections.push(c); if (a.userId &amp;&amp; a.password &amp;&amp; c.saveCredentials) d.secrets.logins[c.id] = { userId: a.userId, password: a.password }; save(); return { ...c, hasLogin: !!d.secrets.logins[c.id] } },
+    &#x27;conn.delete&#x27;: (a) =&gt; { const d = doc(); d.connections = d.connections.filter((c) =&gt; c.id !== a.id); delete d.secrets.logins[a.id]; save(); return { ok: true } },
+    &#x27;conn.search&#x27;: (a) =&gt; searchBanks(doc(), a.term),
+    &#x27;sync.start&#x27;: (a) =&gt; {
+      const d = doc(), jobId = C.uid(), job: { cancel: boolean; resolver?: (v: string) =&gt; void } = { cancel: false }; jobs.set(jobId, job)
+      const emit = (e: any) =&gt; host.send(&#x27;evt&#x27;, { type: &#x27;sync&#x27;, jobId, ...e })
+      const creds = d.secrets.logins[a.connId] ?? (a.userId ? { userId: a.userId, password: a.password } : null)
+      if (!creds) { setTimeout(() =&gt; emit({ phase: &#x27;error&#x27;, code: &#x27;ATL-3101&#x27;, message: &#x27;Keine Zugangsdaten hinterlegt.&#x27; }), 50); return { jobId } }
+      if (a.save &amp;&amp; a.userId) { d.secrets.logins[a.connId] = { userId: a.userId, password: a.password }; save() }
+      const ui = { prompt: (p: any) =&gt; new Promise&lt;string&gt;((res) =&gt; { job.resolver = res; emit({ phase: &#x27;prompt&#x27;, prompt: p }) }), notice: (n: any) =&gt; emit({ phase: &#x27;notice&#x27;, notice: n }), log: (m: string) =&gt; emit({ phase: &#x27;log&#x27;, message: m }), cancelled: () =&gt; job.cancel }
+      runSync(d, a.connId, a.mode ?? { type: &#x27;since&#x27; }, ui, creds).then((s) =&gt; { save(); emit({ phase: &#x27;done&#x27;, summary: s }) }).catch((e) =&gt; { const m = mapError(e); log(`${m.code} ${m.message}`); save(); emit({ phase: &#x27;error&#x27;, code: m.code, message: m.message, hint: m.hint }) }).finally(() =&gt; jobs.delete(jobId))
+      return { jobId }
+    },
+    &#x27;sync.respond&#x27;: (a) =&gt; { jobs.get(a.jobId)?.resolver?.(String(a.value ?? &#x27;&#x27;)); return { ok: true } },
+    &#x27;sync.cancel&#x27;: (a) =&gt; { const j = jobs.get(a.jobId); if (j) { j.cancel = true; j.resolver?.(&#x27;&#x27;) } return { ok: true } },
+    // Analysen
+    &#x27;a.overview&#x27;: (a) =&gt; A.overview(doc(), rng(a)), &#x27;a.categories&#x27;: (a) =&gt; A.categoryBreakdown(doc(), rng(a)), &#x27;a.merchants&#x27;: (a) =&gt; A.merchants(doc(), rng(a), a?.limit ?? 25),
+    &#x27;a.calendar&#x27;: (a) =&gt; A.calendarData(doc(), rng(a)), &#x27;a.weekday&#x27;: (a) =&gt; A.weekdayMatrix(doc(), rng(a)), &#x27;a.sankey&#x27;: (a) =&gt; A.sankey(doc(), rng(a)),
+    &#x27;a.networth&#x27;: (a) =&gt; A.netWorthSeries(doc(), rng(a), a?.points ?? 60), &#x27;a.limits&#x27;: (a) =&gt; A.limitsReport(doc(), rng(a)), &#x27;a.forecast&#x27;: () =&gt; A.forecastPeriod(doc()),
+    &#x27;a.recurring&#x27;: () =&gt; A.recurring(doc()), &#x27;a.anomalies&#x27;: (a) =&gt; A.anomalies(doc(), rng(a)), &#x27;a.insights&#x27;: () =&gt; A.insights(doc()), &#x27;a.accounts&#x27;: () =&gt; A.accountsSnapshot(doc()), &#x27;a.topTx&#x27;: (a) =&gt; A.topTransactions(doc(), rng(a), a?.n ?? 10),
+    // Haushalt
+    &#x27;plan.save&#x27;: (a) =&gt; { const d = doc(), i = d.plans.findIndex((p) =&gt; p.id === a.id); const p = { reserveTargetMonths: 6, baseMode: d.settings.incomeBaseDefault, distribution: [], limits: [], ...a, id: a.id ?? C.uid() }; if (i &gt;= 0) d.plans[i] = p; else d.plans.push(p); d.plans.sort((x, y) =&gt; (x.validFrom &lt; y.validFrom ? -1 : 1)); C.audit(d, &#x27;plan.save&#x27;, { id: p.id }); save(); return p },
+    &#x27;plan.delete&#x27;: (a) =&gt; { const d = doc(); d.plans = d.plans.filter((p) =&gt; p.id !== a.id); save(); return { ok: true } },
+    &#x27;epoch.save&#x27;: (a) =&gt; { const d = doc(), i = d.epochs.findIndex((e) =&gt; e.id === a.id); const e = { ...a, id: a.id ?? C.uid() }; if (i &gt;= 0) d.epochs[i] = e; else d.epochs.push(e); save(); return e },
+    &#x27;epoch.delete&#x27;: (a) =&gt; { const d = doc(); d.epochs = d.epochs.filter((e) =&gt; e.id !== a.id); save(); return { ok: true } },
+    &#x27;event.save&#x27;: (a) =&gt; { const d = doc(), i = d.events.findIndex((e) =&gt; e.id === a.id); const e = { ...a, cents: Math.round((a.eur ?? a.cents / 100) * 100), id: a.id ?? C.uid() }; delete (e as any).eur; if (i &gt;= 0) d.events[i] = e; else d.events.push(e); save(); return e },
+    &#x27;event.delete&#x27;: (a) =&gt; { const d = doc(); d.events = d.events.filter((e) =&gt; e.id !== a.id); save(); return { ok: true } },
+    // Depot
+    &#x27;pf.holdings&#x27;: (a) =&gt; P.holdings(doc(), a?.asOf ?? todayISO(), a?.accountId), &#x27;pf.perf&#x27;: (a) =&gt; P.performance(doc(), a?.accountId),
+    &#x27;pf.series&#x27;: (a) =&gt; { const r = rng(a), step = Math.max(1, Math.ceil((new Date(r.to).getTime() - new Date(r.from).getTime()) / 86400000 / 50)), dates: string[] = []; for (let t = new Date(r.from + &#x27;T00:00:00Z&#x27;).getTime(); t &lt; new Date(r.to + &#x27;T00:00:00Z&#x27;).getTime(); t += step * 86400000) dates.push(new Date(t).toISOString().slice(0, 10)); dates.push(r.to); return P.depotSeries(doc(), dates) },
+    &#x27;pf.valuations&#x27;: () =&gt; doc().valuations.slice().sort((a, b) =&gt; (a.date &lt; b.date ? 1 : -1)).map((v) =&gt; ({ ...v, name: v.isin === &#x27;TOTAL&#x27; ? &#x27;Gesamtdepot&#x27; : doc().securities.find((s) =&gt; s.isin === v.isin)?.name ?? v.isin })),
+    &#x27;pf.valuation.add&#x27;: (a) =&gt; { const d = doc(); d.valuations.push({ id: C.uid(), date: a.date, isin: a.isin, valueCents: a.valueEur != null ? Math.round(a.valueEur * 100) : undefined, price: a.price }); save(); return { ok: true } },
+    &#x27;pf.valuation.delete&#x27;: (a) =&gt; { const d = doc(); d.valuations = d.valuations.filter((v) =&gt; v.id !== a.id); save(); return { ok: true } },
+    &#x27;pf.security.save&#x27;: (a) =&gt; { const d = doc(), s = d.securities.find((x) =&gt; x.isin === a.isin); if (s) Object.assign(s, a); else d.securities.push(a); save(); return { ok: true } },
+    // Zukunft
+    &#x27;fx.compound&#x27;: (a) =&gt; F.compoundReport(a), &#x27;fx.liquidity&#x27;: (a) =&gt; F.projectLiquidity(doc(), a), &#x27;fx.afford&#x27;: (a) =&gt; F.affordability(doc(), a),
+    &#x27;scn.save&#x27;: (a) =&gt; { const d = doc(), i = d.scenarios.findIndex((s) =&gt; s.id === a.id); const s = { id: a.id ?? C.uid(), name: a.name, params: a.params, createdAt: new Date().toISOString() }; if (i &gt;= 0) d.scenarios[i] = s; else d.scenarios.push(s); save(); return s },
+    &#x27;scn.delete&#x27;: (a) =&gt; { const d = doc(); d.scenarios = d.scenarios.filter((s) =&gt; s.id !== a.id); save(); return { ok: true } },
+    // Berichte
+    &#x27;rep.defaultKey&#x27;: (a) =&gt; defaultKey(a.kind, todayISO(), doc().settings.periodStartDay || 1),
+    &#x27;rep.saveTemplate&#x27;: (a) =&gt; { const d = doc(), i = d.reportTemplates.findIndex((t) =&gt; t.id === a.id); if (i &gt;= 0) d.reportTemplates[i] = a; else d.reportTemplates.push({ ...a, id: C.uid() }); save(); return { ok: true } },
+    &#x27;rep.generate&#x27;: async (a) =&gt; { const d = doc(); try { const r = buildReport(d, a.templateId, a.key, host.assets), pdf = await host.printPdf(r.html), dir = path.join(host.docsDir, &#x27;Berichte&#x27;); fs.mkdirSync(dir, { recursive: true }); const file = path.join(dir, `${r.title.replace(/[^\p{L}\p{N}\- ]/gu, &#x27;&#x27;).replace(/\s+/g, &#x27;_&#x27;)}.pdf`); fs.writeFileSync(file, pdf); d.reports.unshift({ id: C.uid(), templateId: a.templateId, kind: d.reportTemplates.find((t) =&gt; t.id === a.templateId)!.kind, label: r.label, file, createdAt: new Date().toISOString() }); d.reports = d.reports.slice(0, 200); save(); if (a.open !== false) host.open(file); return { file, label: r.label } } catch (e: any) { if (e instanceof AtlasError) throw e; throw new AtlasError(&#x27;ATL-5001&#x27;, e?.message) } },
+    &#x27;rep.list&#x27;: () =&gt; doc().reports.filter((r) =&gt; fs.existsSync(r.file)), &#x27;rep.open&#x27;: (a) =&gt; { const r = doc().reports.find((x) =&gt; x.id === a.id); if (r) host.open(r.file); return { ok: !!r } }, &#x27;rep.folder&#x27;: () =&gt; { host.open(path.join(host.docsDir, &#x27;Berichte&#x27;)); return { ok: true } },
+    // KI
+    &#x27;ai.chat&#x27;: async (a) =&gt; { const d = doc(); const c = await chatTurn(d, a.chatId ?? null, a.text, { progress: (e) =&gt; host.send(&#x27;evt&#x27;, { type: &#x27;ai&#x27;, ...e }) }); save(); return c },
+    &#x27;ai.chats&#x27;: () =&gt; doc().chats.map((c) =&gt; ({ id: c.id, title: c.title, updatedAt: c.updatedAt, n: c.messages.length })), &#x27;ai.chat.get&#x27;: (a) =&gt; doc().chats.find((c) =&gt; c.id === a.id) ?? null,
+    &#x27;ai.chat.delete&#x27;: (a) =&gt; { const d = doc(); d.chats = d.chats.filter((c) =&gt; c.id !== a.id); save(); return { ok: true } }, &#x27;ai.chat.deleteAll&#x27;: () =&gt; { doc().chats = []; save(); return { ok: true } },
+    // Sicherung, Export, Diagnose
+    &#x27;bak.list&#x27;: () =&gt; st().listBackups(), &#x27;bak.now&#x27;: () =&gt; { st().saveNow(); return { file: st().backup(`manuell-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, &#x27;-&#x27;)}`) } },
+    &#x27;bak.restore&#x27;: (a) =&gt; { const s = st(); s.restore(a.file); active = null; return { ok: true } },
+    &#x27;bak.pickDir&#x27;: async () =&gt; { const f = await host.pickOpen({ title: &#x27;Sicherungsordner wählen&#x27;, properties: [&#x27;openDirectory&#x27;, &#x27;createDirectory&#x27;] }); if (f) { writeCfg({ ...readCfg(), backupDir: f.path }); doc().settings.backupDir = f.path; save() } return f?.path ?? null },
+    &#x27;data.export&#x27;: async () =&gt; { const d = doc(), f = await host.pickSave({ title: &#x27;Export speichern&#x27;, defaultPath: `ATLAS-Export-${todayISO()}.json` }); if (!f) return null; const { secrets, chats, ...rest } = d as any; void secrets; fs.writeFileSync(f, JSON.stringify({ exportedAt: new Date().toISOString(), note: &#x27;ATLAS Vollexport ohne Zugangsdaten und Schlüssel&#x27;, ...rest }, null, 1)); return f },
+    &#x27;diag.info&#x27;: () =&gt; ({ version: host.version, dataDir: host.dir, node: process.versions.node, electron: process.versions.electron, memoryMB: Math.round(process.memoryUsage().rss / 1048576), schema: active ? doc().schema : null, tx: active ? doc().transactions.length : null, log: logLines.slice(-60) })
+  }
+  return {
+    async call(method: string, args: any) {
+      last = Date.now()
+      try { const fn = h[method]; if (!fn) throw new Error(&#x27;Unbekannte Methode &#x27; + method); return { ok: true, data: await fn(args ?? {}) } }
+      catch (e: any) { const err = e instanceof AtlasError ? e : (e?.code &amp;&amp; /^ATL-/.test(e.code) ? e : new AtlasError(&#x27;ATL-9001&#x27;, e?.message ?? String(e))); log(`${err.code} ${method}: ${err.message}`); return { ok: false, code: err.code, message: err.message, hint: err.hint } }
+    },
+    idleCheck() { if (active &amp;&amp; stores[active].doc) { const mins = stores[active].doc!.settings.autolockMin; if (mins &gt; 0 &amp;&amp; Date.now() - last &gt; mins * 60000) { stores[active].lock(); active = null; host.send(&#x27;evt&#x27;, { type: &#x27;locked&#x27; }); return true } } return false },
+    shutdown() { for (const s of Object.values(stores)) { try { if (s.doc) s.lock() } catch { /* egal */ } } },
+    handlers: h
+  }
+}
+</code></pre></body></html>

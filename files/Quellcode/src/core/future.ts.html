@@ -1,0 +1,72 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/future.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/future.ts</p><h1>Quellcode/src/core/future.ts</h1><p>7065 Bytes, SHA-256 aed500b8e04324fb227aedbcc54e87719c1b247b1c4b0c1d6f073dfd3798b6ef</p><p><a href="../../../../raw/Quellcode/src/core/future.ts.txt">Rohtext</a></p><pre><code>import type { Doc } from &#x27;../shared/types&#x27;
+import { Timing, deterministicPath, futureValue, monteCarlo, monthsToTarget, realReturn, requiredPmt } from &#x27;./finmath&#x27;
+import { addMonthKey, addMonths, monthLabel, todayISO, monthKey, periodKey } from &#x27;./dates&#x27;
+import { accountsSnapshot, isLiquid, mad, median, overview, periodList } from &#x27;./analytics&#x27;
+import { transferFlows } from &#x27;./finance&#x27;
+
+export interface CompoundParams { pv: number; pmt: number; rPa: number; sigmaPa: number; years: number; timing: Timing; pmtGrowthPa?: number; target?: number; inflPa?: number; terPa?: number; paths?: number; seed?: number }
+/** Zinseszins-Rechner: exakte Formeln + Monte-Carlo-Bandbreite + Rückwärtsrechnung (alle Beträge in EUR) */
+export function compoundReport(p: CompoundParams) {
+  const months = Math.max(1, Math.round(p.years * 12)), rNet = p.rPa - (p.terPa ?? 0)
+  const det = deterministicPath({ pv: p.pv, pmt: p.pmt, rPa: rNet, months, timing: p.timing, pmtGrowthPa: p.pmtGrowthPa ?? 0 })
+  const fv = (p.pmtGrowthPa ?? 0) === 0 ? futureValue({ pv: p.pv, pmt: p.pmt, rPa: rNet, months, timing: p.timing }) : det[months]!.value
+  const contributed = det[months]!.contributed, infl = p.inflPa ?? 0, real = infl ? fv / Math.pow(1 + infl, months / 12) : fv
+  const mc = monteCarlo({ pv: p.pv, pmt: p.pmt, rPa: rNet, sigmaPa: p.sigmaPa, months, timing: p.timing, paths: p.paths ?? 4000, seed: p.seed ?? 42, target: p.target, pmtGrowthPa: p.pmtGrowthPa ?? 0 })
+  const step = months &gt; 240 ? 3 : months &gt; 120 ? 2 : 1, idx: number[] = []; for (let m = 0; m &lt;= months; m += step) idx.push(m); if (idx[idx.length - 1] !== months) idx.push(months)
+  const pick = (a: number[]) =&gt; idx.map((m) =&gt; Math.round(a[m]! * 100) / 100)
+  const out: any = {
+    months, rNet, fv, fvReal: real, contributed, gain: fv - contributed, gainPct: contributed &gt; 0 ? fv / contributed - 1 : 0, realReturnPa: realReturn(rNet, infl),
+    series: { months: idx, labels: idx.map((m) =&gt; addMonths(todayISO(), m).slice(0, 7)), deterministic: pick(det.map((x) =&gt; x.value)), contributed: pick(det.map((x) =&gt; x.contributed)), p05: pick(mc.p05), p25: pick(mc.p25), p50: pick(mc.p50), p75: pick(mc.p75), p95: pick(mc.p95) },
+    mc: { final: mc.final, probLoss: mc.probLoss, paths: mc.paths }
+  }
+  if (p.target != null) {
+    out.target = p.target; out.requiredPmt = requiredPmt({ target: p.target, pv: p.pv, rPa: rNet, months, timing: p.timing })
+    const mt = monthsToTarget({ target: p.target, pv: p.pv, pmt: p.pmt, rPa: rNet, timing: p.timing }); out.monthsToTarget = mt; out.targetDate = mt != null ? addMonths(todayISO(), Math.ceil(mt)) : null
+    out.probTargetAtEnd = mc.probTargetAtEnd; out.probTargetEver = mc.probTargetEver
+  }
+  return out
+}
+
+/** Liquiditäts-Zeitstrahl: Ausgangsbestand + typischer monatlicher Zufluss (Median der letzten Perioden) + geplante Ereignisse; Bandbreite aus der Streuung */
+export function projectLiquidity(doc: Doc, o: { months: number; startCents?: number; monthlyNetCents?: number; extraEvents?: { name: string; cents: number; date: string; everyMonths?: number; endDate?: string }[]; reserveCents?: number }) {
+  const today = todayISO(), snap = accountsSnapshot(doc), start = o.startCents ?? snap.liquidCents
+  const cur = periodKey(today, doc.settings.periodStartDay || 1), keys = periodList(doc, { from: addMonths(today, -9), to: today }).filter((k) =&gt; k &lt; cur).slice(-6)
+  const ov = overview(doc, { from: addMonths(today, -9), to: today }), by = new Map(ov.months.map((m) =&gt; [m.key, m]))
+  const liquid = new Set(doc.accounts.filter(isLiquid).map((a) =&gt; a.id)), flows = transferFlows(doc)
+  const nets = keys.map((k) =&gt; {
+    const m = by.get(k); if (!m) return 0
+    const out = flows.filter((f) =&gt; periodKey(f.date, doc.settings.periodStartDay || 1) === k)
+    const toIlliquid = out.filter((f) =&gt; liquid.has(f.from) &amp;&amp; !liquid.has(f.to)).reduce((s, f) =&gt; s + f.cents, 0) - out.filter((f) =&gt; !liquid.has(f.from) &amp;&amp; liquid.has(f.to)).reduce((s, f) =&gt; s + f.cents, 0)
+    return m.income - m.expense - toIlliquid
+  })
+  const base = o.monthlyNetCents ?? median(nets), sd = Math.max(nets.length &gt;= 3 ? mad(nets) * 1.4826 : Math.abs(base) * 0.25, Math.abs(base) * 0.05)
+  const evs = [...doc.events.map((e) =&gt; ({ name: e.name, cents: e.kind === &#x27;income&#x27; ? e.cents : -e.cents, date: e.date, everyMonths: e.everyMonths, endDate: e.endDate })), ...(o.extraEvents ?? [])]
+  const pts: any[] = []; let v = start, minV = start, minAt = cur
+  for (let i = 1; i &lt;= o.months; i++) {
+    const key = addMonthKey(cur, i), partialStart = key
+    let ev = 0; const names: string[] = []
+    for (const e of evs) {
+      const first = monthKey(e.date); let hit = false
+      if (e.everyMonths &amp;&amp; e.everyMonths &gt; 0) { const diff = (+key.slice(0, 4) - +first.slice(0, 4)) * 12 + (+key.slice(5, 7) - +first.slice(5, 7)); hit = diff &gt;= 0 &amp;&amp; diff % e.everyMonths === 0 &amp;&amp; (!e.endDate || key &lt;= monthKey(e.endDate)) } else hit = key === first
+      if (hit) { ev += e.cents; names.push(e.name) }
+    }
+    v += base + ev
+    const band = 1.2816 * sd * Math.sqrt(i)
+    pts.push({ key, label: monthLabel(partialStart), expected: Math.round(v), low: Math.round(v - band), high: Math.round(v + band), eventCents: Math.round(ev), events: names })
+    if (v &lt; minV) { minV = v; minAt = key }
+  }
+  const Phi = (z: number) =&gt; 0.5 * (1 + erf(z / Math.SQRT2))
+  const lowest = pts.reduce((m, p) =&gt; (p.expected &lt; m.expected ? p : m), pts[0] ?? { expected: start, key: cur })
+  const k = Math.max(1, pts.indexOf(lowest) + 1), sdAt = sd * Math.sqrt(k)
+  return { startCents: Math.round(start), monthlyNetCents: Math.round(base), monthlySdCents: Math.round(sd), basisMonths: nets.length, points: pts, lowestCents: Math.round(lowest.expected), lowestAt: lowest.key, probBelowZero: sdAt &gt; 0 ? Phi(-lowest.expected / sdAt) : (lowest.expected &lt; 0 ? 1 : 0), probBelowReserve: o.reserveCents != null &amp;&amp; sdAt &gt; 0 ? Phi((o.reserveCents - lowest.expected) / sdAt) : null, minAt }
+}
+function erf(x: number) { const t = 1 / (1 + 0.3275911 * Math.abs(x)); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x &gt;= 0 ? y : -y }
+
+/** „Kann ich mir das leisten?“ – testet eine einmalige Ausgabe gegen Liquiditätszeitstrahl und Reserve */
+export function affordability(doc: Doc, p: { amountCents: number; date: string; months?: number }) {
+  const months = p.months ?? 24, reserve = Math.round(doc.accounts.filter((a) =&gt; a.role === &#x27;reserve&#x27;).length ? 0 : 0)
+  const without = projectLiquidity(doc, { months }), withIt = projectLiquidity(doc, { months, extraEvents: [{ name: &#x27;Geplante Ausgabe&#x27;, cents: -Math.abs(p.amountCents), date: p.date }], reserveCents: reserve })
+  const verdict = withIt.lowestCents &lt; 0 ? &#x27;red&#x27; : withIt.probBelowZero &gt; 0.15 ? &#x27;yellow&#x27; : &#x27;green&#x27;
+  return { verdict, without: { lowestCents: without.lowestCents, probBelowZero: without.probBelowZero }, withIt: { lowestCents: withIt.lowestCents, lowestAt: withIt.lowestAt, probBelowZero: withIt.probBelowZero }, points: withIt.points }
+}
+</code></pre></body></html>

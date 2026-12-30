@@ -1,0 +1,61 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/shared/types.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/shared/types.ts</p><h1>Quellcode/src/shared/types.ts</h1><p>5055 Bytes, SHA-256 fb4b96b633066f73efa014769e92700346f7515bb55bd1a0449ee36072b300cd</p><p><a href="../../../../raw/Quellcode/src/shared/types.ts.txt">Rohtext</a></p><pre><code>export type Kind = &#x27;income&#x27; | &#x27;expense&#x27; | &#x27;transfer&#x27; | &#x27;trade&#x27; | &#x27;dividend&#x27; | &#x27;interest&#x27; | &#x27;bonus&#x27; | &#x27;tax&#x27; | &#x27;fee&#x27;
+export type AccountRole = &#x27;distribution&#x27; | &#x27;consumption&#x27; | &#x27;investment&#x27; | &#x27;reserve&#x27; | &#x27;cash&#x27; | &#x27;other&#x27;
+export type AccountType = &#x27;checking&#x27; | &#x27;savings&#x27; | &#x27;broker&#x27; | &#x27;cash&#x27; | &#x27;credit&#x27; | &#x27;other&#x27;
+
+export interface Account {
+  id: string; name: string; type: AccountType; role: AccountRole; iban?: string; currency: string
+  connectionId?: string; archived?: boolean; needsSetup?: boolean; liquid?: boolean; color?: string
+  note?: string; createdAt: string
+}
+export interface Sec { isin: string; name?: string; assetClass?: string; shares: number; price?: number; type: &#x27;buy&#x27; | &#x27;sell&#x27; | &#x27;receipt&#x27; | &#x27;dividend&#x27; | &#x27;perk&#x27; }
+export interface Tx {
+  id: string; accountId: string; date: string; ts?: string
+  amountCents: number; feeCents?: number; taxCents?: number; currency: string
+  counterparty: string; counterIban?: string; purpose: string
+  kind: Kind; categoryId?: string | null; incomeSourceId?: string | null; oneOff?: boolean
+  transferPairId?: string | null; transferToAccountId?: string | null
+  sec?: Sec; extId?: string; key: string; source: &#x27;bank&#x27; | &#x27;csv&#x27; | &#x27;manual&#x27; | &#x27;demo&#x27;; batchId?: string
+  note?: string; tags?: string[]; splits?: { categoryId: string; cents: number }[]
+  manual?: { category?: boolean; kind?: boolean }; createdAt: string
+}
+export interface Category { id: string; name: string; parentId?: string | null; color?: string; fixed?: boolean }
+export interface IncomeSource { id: string; name: string; countsForBase: boolean }
+export interface Rule { id: string; field: &#x27;any&#x27; | &#x27;counterparty&#x27; | &#x27;purpose&#x27;; op: &#x27;contains&#x27; | &#x27;equals&#x27; | &#x27;regex&#x27;; value: string; categoryId?: string; incomeSourceId?: string; kind?: Kind; accountId?: string; minCents?: number; maxCents?: number; priority: number; learned?: boolean }
+export interface ImportBatch { id: string; at: string; source: string; filename?: string; accountId?: string; added: number; skipped: number; txIds: string[]; profile?: string }
+export interface BalanceSnap { id: string; accountId: string; date: string; cents: number; source: &#x27;bank&#x27; | &#x27;manual&#x27; }
+export interface Plan {
+  id: string; name: string; validFrom: string; baseMode: &#x27;avg3&#x27; | &#x27;month&#x27;
+  distribution: { accountId: string; pct: number }[]
+  limits: { categoryId: string; pct: number }[]
+  reserveTargetMonths: number; note?: string
+}
+export interface Epoch { id: string; name: string; from: string; to: string; color?: string }
+export interface PlannedEvent { id: string; name: string; cents: number; date: string; endDate?: string; everyMonths?: number; kind: &#x27;income&#x27; | &#x27;expense&#x27; }
+export interface Valuation { id: string; date: string; isin: string | &#x27;TOTAL&#x27;; valueCents?: number; price?: number }
+export interface Security { isin: string; name: string; assetClass?: string; teilfreistellung?: number }
+export interface Scenario { id: string; name: string; params: any; createdAt: string }
+export interface Connection { id: string; name: string; yaxiId: string; displayName: string; userLabel?: string; passLabel?: string; lastSyncAt?: string; saveCredentials: boolean }
+export interface ChatMsg { role: &#x27;user&#x27; | &#x27;assistant&#x27;; text: string; at: string; tools?: { name: string; input: any; bytes: number }[]; usage?: { input: number; output: number; cacheRead?: number; cacheWrite?: number } }
+export interface Chat { id: string; title: string; createdAt: string; updatedAt: string; messages: ChatMsg[]; summary?: string }
+export interface ReportTemplate { id: string; name: string; kind: &#x27;week&#x27; | &#x27;month&#x27; | &#x27;quarter&#x27; | &#x27;year&#x27;; subtitle: string; sections: { id: string; title: string; enabled: boolean }[]; note?: string }
+export interface ReportRecord { id: string; templateId: string; kind: string; label: string; file: string; createdAt: string }
+export interface Settings {
+  periodStartDay: number
+  taxes: { allowanceCents: number; ratePct: number }
+  ai: { provider: &#x27;anthropic&#x27; | &#x27;openai&#x27;; model: string; maxTokens: number; historyTurns: number; shareMerchants: boolean }
+  autolockMin: number; backupDir: string; ui: { range?: { from: string; to: string; label: string } }
+  incomeBaseDefault: &#x27;avg3&#x27; | &#x27;month&#x27;
+}
+export interface Doc {
+  schema: number
+  meta: { id: string; createdAt: string; appVersion: string; lastMigration?: string; profile: &#x27;real&#x27; | &#x27;demo&#x27; }
+  settings: Settings
+  secrets: { yaxiKeyId?: string; yaxiSecret?: string; aiKeys: { anthropic?: string; openai?: string }; logins: Record&lt;string, { userId: string; password: string }&gt; }
+  accounts: Account[]; categories: Category[]; incomeSources: IncomeSource[]; rules: Rule[]
+  transactions: Tx[]; imports: ImportBatch[]; balances: BalanceSnap[]
+  plans: Plan[]; epochs: Epoch[]; events: PlannedEvent[]; valuations: Valuation[]; securities: Security[]
+  scenarios: Scenario[]; connections: Connection[]; chats: Chat[]; reportTemplates: ReportTemplate[]; reports: ReportRecord[]
+  importProfiles: Record&lt;string, any&gt;; audit: { t: string; a: string; d: any }[]
+}
+export interface Range { from: string; to: string }
+</code></pre></body></html>

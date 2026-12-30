@@ -1,0 +1,52 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>INSTALL.bat</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../index.html">Start</a> / INSTALL.bat</p><h1>INSTALL.bat</h1><p>2190 Bytes, SHA-256 0eb58118b5c34ae8d017c2c11263e4eac26fe585ec1b9af8a18689111f3c4105</p><p><a href="../raw/INSTALL.bat.txt">Rohtext</a></p><pre><code>@echo off
+setlocal
+title ATLAS Installation
+cd /d &quot;%~dp0&quot;
+echo.
+echo  ATLAS wird installiert ...
+echo.
+if not exist &quot;%~dp0ATLAS\ATLAS.exe&quot; (
+  echo  Bitte das ZIP zuerst vollstaendig entpacken und INSTALL.bat aus dem entpackten Ordner starten.
+  pause
+  exit /b 1
+)
+set &quot;TARGET=%LOCALAPPDATA%\Programs\ATLAS&quot;
+set &quot;DATA=%APPDATA%\ATLAS&quot;
+
+taskkill /im ATLAS.exe /f &gt;nul 2&gt;nul
+timeout /t 1 /nobreak &gt;nul
+
+echo  Kopiere Programmdateien nach %TARGET%
+robocopy &quot;%~dp0ATLAS&quot; &quot;%TARGET%&quot; /MIR /NFL /NDL /NJH /NJS /NP &gt;nul
+if errorlevel 8 (
+  echo  Kopieren fehlgeschlagen. Bitte pruefen, ob ATLAS noch laeuft, und erneut versuchen.
+  pause
+  exit /b 1
+)
+
+echo  Entferne Windows-Sperrvermerk ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;Get-ChildItem -Path &#x27;%TARGET%&#x27; -Recurse -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue&quot; &gt;nul 2&gt;nul
+
+if not exist &quot;%DATA%&quot; mkdir &quot;%DATA%&quot;
+if not exist &quot;%DATA%\profiles\real.atlas&quot; (
+  if not exist &quot;%DATA%\import.env&quot; (
+    for %%P in (&quot;%USERPROFILE%\Downloads\ATLAS_test\.env&quot; &quot;%USERPROFILE%\Downloads\ATLAS_Test-ERP\.env&quot; &quot;%USERPROFILE%\Downloads\ATLAS_Test-ERP\ATLAS_Test-ERP\.env&quot; &quot;%~dp0.env&quot;) do (
+      if exist &quot;%%~P&quot; if not exist &quot;%DATA%\import.env&quot; (
+        copy /y &quot;%%~P&quot; &quot;%DATA%\import.env&quot; &gt;nul
+        echo  YAXI-Schluessel aus frueherer Installation gefunden, werden beim ersten Start uebernommen.
+      )
+    )
+  )
+)
+
+echo  Lege Verknuepfungen an ...
+powershell -NoProfile -ExecutionPolicy Bypass -Command &quot;$s=New-Object -ComObject WScript.Shell; foreach($d in @([Environment]::GetFolderPath(&#x27;Desktop&#x27;), (Join-Path $env:APPDATA &#x27;Microsoft\Windows\Start Menu\Programs&#x27;))){ $l=$s.CreateShortcut((Join-Path $d &#x27;ATLAS.lnk&#x27;)); $l.TargetPath=&#x27;%TARGET%\ATLAS.exe&#x27;; $l.WorkingDirectory=&#x27;%TARGET%&#x27;; $l.IconLocation=&#x27;%TARGET%\resources\app\assets\icon.ico&#x27;; $l.Description=&#x27;ATLAS Private Finance&#x27;; $l.Save() }&quot; &gt;nul 2&gt;nul
+
+echo.
+echo  Fertig. ATLAS startet jetzt. Zukuenftig: Verknuepfung &quot;ATLAS&quot; auf dem Desktop.
+echo  Deine Daten liegen getrennt in %DATA% und bleiben bei Updates erhalten.
+echo.
+start &quot;&quot; &quot;%TARGET%\ATLAS.exe&quot;
+timeout /t 4 /nobreak &gt;nul
+exit /b 0
+</code></pre></body></html>

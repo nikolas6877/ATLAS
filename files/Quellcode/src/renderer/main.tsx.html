@@ -1,0 +1,110 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/renderer/main.tsx</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/renderer/main.tsx</p><h1>Quellcode/src/renderer/main.tsx</h1><p>14143 Bytes, SHA-256 e8fc86c945e21bb092778443ed1fc8df6c88257d161239da7230cbdf71ade9a5</p><p><a href="../../../../raw/Quellcode/src/renderer/main.tsx.txt">Rohtext</a></p><pre><code>import &#x27;./styles.css&#x27;
+import { createRoot } from &#x27;react-dom/client&#x27;
+import { useCallback, useEffect, useRef, useState } from &#x27;react&#x27;
+import { call, fmtDate, onEvent, todayISO } from &#x27;./api&#x27;
+import { AppCtx, Btn, Field, Range, useToast, errMsg } from &#x27;./ui&#x27;
+import Cockpit from &#x27;./pages/Cockpit&#x27;
+import Transactions from &#x27;./pages/Transactions&#x27;
+import Accounts from &#x27;./pages/Accounts&#x27;
+import Sync from &#x27;./pages/Sync&#x27;
+import Household from &#x27;./pages/Household&#x27;
+import Analysis from &#x27;./pages/Analysis&#x27;
+import Portfolio from &#x27;./pages/Portfolio&#x27;
+import Future from &#x27;./pages/Future&#x27;
+import Reports from &#x27;./pages/Reports&#x27;
+import Ask from &#x27;./pages/Ask&#x27;
+import Settings from &#x27;./pages/Settings&#x27;
+
+const NAV: [string, string, string][] = [[&#x27;&#x27;, &#x27;Überblick&#x27;, &#x27;&#x27;], [&#x27;cockpit&#x27;, &#x27;Cockpit&#x27;, &#x27;Überblick&#x27;], [&#x27;&#x27;, &#x27;Buchhaltung&#x27;, &#x27;&#x27;], [&#x27;transactions&#x27;, &#x27;Umsätze&#x27;, &#x27;&#x27;], [&#x27;accounts&#x27;, &#x27;Konten&#x27;, &#x27;&#x27;], [&#x27;sync&#x27;, &#x27;Import &amp; Bank&#x27;, &#x27;&#x27;], [&#x27;&#x27;, &#x27;Haushalt&#x27;, &#x27;&#x27;], [&#x27;household&#x27;, &#x27;Haushalt &amp; Limits&#x27;, &#x27;&#x27;], [&#x27;&#x27;, &#x27;Analyse&#x27;, &#x27;&#x27;], [&#x27;analysis&#x27;, &#x27;Analyse&#x27;, &#x27;&#x27;], [&#x27;portfolio&#x27;, &#x27;Depot&#x27;, &#x27;&#x27;], [&#x27;&#x27;, &#x27;Planung&#x27;, &#x27;&#x27;], [&#x27;future&#x27;, &#x27;Zukunft&#x27;, &#x27;&#x27;], [&#x27;reports&#x27;, &#x27;Berichte&#x27;, &#x27;&#x27;], [&#x27;&#x27;, &#x27;Assistent&#x27;, &#x27;&#x27;], [&#x27;ask&#x27;, &#x27;Ask ATLAS&#x27;, &#x27;&#x27;], [&#x27;settings&#x27;, &#x27;Einstellungen&#x27;, &#x27;&#x27;]]
+const TITLES: Record&lt;string, [string, string]&gt; = { cockpit: [&#x27;Cockpit&#x27;, &#x27;Gesamtlage auf einen Blick&#x27;], transactions: [&#x27;Umsätze&#x27;, &#x27;Alle Buchungen, Zuordnung und Posteingang&#x27;], accounts: [&#x27;Konten&#x27;, &#x27;Konten, Rollen, Salden und Kontoabgleich&#x27;], sync: [&#x27;Import &amp; Bank&#x27;, &#x27;Bankabruf, CSV-Import und Verlauf&#x27;], household: [&#x27;Haushalt &amp; Limits&#x27;, &#x27;Verteilungsplan, Limits in Prozent der Einnahmen, ehrlicher Rückblick&#x27;], analysis: [&#x27;Analyse&#x27;, &#x27;Vergangenheit verstehen&#x27;], portfolio: [&#x27;Depot&#x27;, &#x27;Positionen, Bewertung, Rendite&#x27;], future: [&#x27;Zukunft&#x27;, &#x27;Zinseszins, Liquidität, Szenarien&#x27;], reports: [&#x27;Berichte&#x27;, &#x27;PDF-Berichte nach festem Muster&#x27;], ask: [&#x27;Ask ATLAS&#x27;, &#x27;Fragen an deine Finanzdaten&#x27;], settings: [&#x27;Einstellungen&#x27;, &#x27;Sicherheit, Anbindungen, Sicherung, Diagnose&#x27;] }
+const PAGE: Record&lt;string, () =&gt; JSX.Element&gt; = { cockpit: Cockpit, transactions: Transactions, accounts: Accounts, sync: Sync, household: Household, analysis: Analysis, portfolio: Portfolio, future: Future, reports: Reports, ask: Ask, settings: Settings }
+
+function presets(today: string, epochs: any[]): Range[] {
+  const y = +today.slice(0, 4), m = +today.slice(5, 7), iso = (yy: number, mm: number, dd: number) =&gt; `${yy}-${String(mm).padStart(2, &#x27;0&#x27;)}-${String(dd).padStart(2, &#x27;0&#x27;)}`
+  const addM = (n: number) =&gt; { const t = y * 12 + (m - 1) + n; return [Math.floor(t / 12), (t % 12) + 1] as const }
+  const mEnd = (yy: number, mm: number) =&gt; new Date(yy, mm, 0).getDate()
+  const [py, pm] = addM(-1), [a3y, a3m] = addM(-2), [a6y, a6m] = addM(-5), [a12y, a12m] = addM(-11)
+  return [
+    { label: &#x27;Dieser Monat&#x27;, from: iso(y, m, 1), to: today }, { label: &#x27;Letzter Monat&#x27;, from: iso(py, pm, 1), to: iso(py, pm, mEnd(py, pm)) },
+    { label: &#x27;Letzte 3 Monate&#x27;, from: iso(a3y, a3m, 1), to: today }, { label: &#x27;Letzte 6 Monate&#x27;, from: iso(a6y, a6m, 1), to: today }, { label: &#x27;Letzte 12 Monate&#x27;, from: iso(a12y, a12m, 1), to: today },
+    { label: `Jahr ${y}`, from: iso(y, 1, 1), to: today }, { label: `Jahr ${y - 1}`, from: iso(y - 1, 1, 1), to: iso(y - 1, 12, 31) }, { label: &#x27;Alles&#x27;, from: &#x27;2000-01-01&#x27;, to: today },
+    ...epochs.map((e) =&gt; ({ label: `Epoche: ${e.name}`, from: e.from, to: e.to &gt; today ? today : e.to }))
+  ]
+}
+function RangeSelect({ range, setRange, boot }: { range: Range; setRange: (r: Range) =&gt; void; boot: any }) {
+  const list = presets(boot.today ?? todayISO(), boot.epochs), [custom, setCustom] = useState(false)
+  return &lt;div className=&quot;row c&quot; style={{ gap: 8 }}&gt;
+    &lt;select value={custom ? &#x27;custom&#x27; : list.find((p) =&gt; p.label === range.label)?.label ?? &#x27;custom&#x27;} onChange={(e) =&gt; { if (e.target.value === &#x27;custom&#x27;) setCustom(true); else { setCustom(false); setRange(list.find((p) =&gt; p.label === e.target.value)!) } }}&gt;
+      {list.map((p) =&gt; &lt;option key={p.label} value={p.label}&gt;{p.label}&lt;/option&gt;)}&lt;option value=&quot;custom&quot;&gt;Individueller Zeitraum …&lt;/option&gt;&lt;/select&gt;
+    {custom &amp;&amp; &lt;&gt;&lt;input type=&quot;date&quot; value={range.from} onChange={(e) =&gt; setRange({ ...range, from: e.target.value, label: &#x27;Individuell&#x27; })} /&gt;&lt;span className=&quot;mute&quot;&gt;bis&lt;/span&gt;&lt;input type=&quot;date&quot; value={range.to} onChange={(e) =&gt; setRange({ ...range, to: e.target.value, label: &#x27;Individuell&#x27; })} /&gt;&lt;/&gt;}
+    {!custom &amp;&amp; &lt;span className=&quot;mute&quot; style={{ fontSize: 12 }}&gt;{fmtDate(range.from)} – {fmtDate(range.to)}&lt;/span&gt;}
+  &lt;/div&gt;
+}
+function Strength({ pw }: { pw: string }) {
+  let s = 0; if (pw.length &gt;= 10) s++; if (pw.length &gt;= 14) s++; if (/[a-z]/.test(pw) &amp;&amp; /[A-Z]/.test(pw)) s++; if (/\d/.test(pw)) s++; if (/[^A-Za-z0-9]/.test(pw) || pw.split(&#x27; &#x27;).length &gt;= 4) s++; s = Math.min(4, s)
+  return &lt;div&gt;&lt;div className=&quot;strength&quot;&gt;&lt;i style={{ width: `${s * 25}%`, background: [&#x27;#c24646&#x27;, &#x27;#c24646&#x27;, &#x27;#e0b030&#x27;, &#x27;#3d9a6a&#x27;, &#x27;#2f6b4f&#x27;][s] }} /&gt;&lt;/div&gt;&lt;div className=&quot;note&quot;&gt;{[&#x27;Zu schwach&#x27;, &#x27;Schwach&#x27;, &#x27;Okay&#x27;, &#x27;Gut&#x27;, &#x27;Sehr gut&#x27;][s]} · mindestens 10 Zeichen, Passphrase aus mehreren Wörtern empfohlen&lt;/div&gt;&lt;/div&gt;
+}
+function Auth({ status, onDone, toast }: { status: any; onDone: () =&gt; void; toast: (m: string, k?: &#x27;ok&#x27; | &#x27;err&#x27;) =&gt; void }) {
+  const [profile, setProfile] = useState&lt;&#x27;real&#x27; | &#x27;demo&#x27;&gt;(status.lastProfile === &#x27;demo&#x27; &amp;&amp; status.profiles.demo ? &#x27;demo&#x27; : &#x27;real&#x27;)
+  const [mode, setMode] = useState&lt;&#x27;login&#x27; | &#x27;setup&#x27; | &#x27;recover&#x27; | &#x27;key&#x27;&gt;(status.profiles.real ? &#x27;login&#x27; : &#x27;setup&#x27;)
+  const [pw, setPw] = useState(&#x27;&#x27;), [pw2, setPw2] = useState(&#x27;&#x27;), [rk, setRk] = useState(&#x27;&#x27;), [key, setKey] = useState(&#x27;&#x27;), [ack, setAck] = useState(false), [fails, setFails] = useState(0), [lockUntil, setLockUntil] = useState(0), [busy, setBusy] = useState(false), [, setNow] = useState(0)
+  useEffect(() =&gt; { const t = setInterval(() =&gt; setNow((x) =&gt; x + 1), 500); return () =&gt; clearInterval(t) }, [])
+  useEffect(() =&gt; { window.__demoLogin = () =&gt; { void call(&#x27;auth.demo&#x27;).then(onDone) } }, [onDone])
+  const wait = Math.max(0, Math.ceil((lockUntil - Date.now()) / 1000))
+  const go = async (fn: () =&gt; Promise&lt;any&gt;, fail?: boolean) =&gt; { setBusy(true); try { return await fn() } catch (e: any) { toast(errMsg(e), &#x27;err&#x27;); if (fail) { const f = fails + 1; setFails(f); if (f &gt;= 5) setLockUntil(Date.now() + Math.min(300, 2 ** (f - 4)) * 1000) } } finally { setBusy(false) } }
+  const login = () =&gt; go(async () =&gt; { await call(&#x27;auth.unlock&#x27;, { profile, password: pw }); onDone() }, true)
+  return &lt;div className=&quot;auth&quot;&gt;&lt;div className=&quot;box&quot;&gt;
+    &lt;img className=&quot;logo&quot; src=&quot;logo.png&quot; alt=&quot;ATLAS&quot; /&gt;
+    {mode === &#x27;login&#x27; &amp;&amp; &lt;div className=&quot;panel&quot;&gt;&lt;h3&gt;Anmelden {profile === &#x27;demo&#x27; ? &#x27;· Demo-Profil&#x27; : &#x27;&#x27;}&lt;/h3&gt;
+      &lt;Field label=&quot;Master-Passwort&quot;&gt;&lt;input type=&quot;password&quot; autoFocus value={pw} onChange={(e) =&gt; setPw(e.target.value)} onKeyDown={(e) =&gt; e.key === &#x27;Enter&#x27; &amp;&amp; !wait &amp;&amp; login()} placeholder={profile === &#x27;demo&#x27; ? &#x27;demo-passwort-123&#x27; : &#x27;&#x27;} /&gt;&lt;/Field&gt;
+      &lt;div className=&quot;row&quot; style={{ justifyContent: &#x27;space-between&#x27; }}&gt;&lt;Btn onClick={login} disabled={busy || !pw || wait &gt; 0}&gt;{wait ? `Gesperrt (${wait} s)` : &#x27;Entsperren&#x27;}&lt;/Btn&gt;&lt;button className=&quot;btn ghost sm&quot; onClick={() =&gt; setMode(&#x27;recover&#x27;)}&gt;Passwort vergessen&lt;/button&gt;&lt;/div&gt;
+      &lt;div className=&quot;sep&quot; /&gt;&lt;div className=&quot;row&quot; style={{ justifyContent: &#x27;space-between&#x27; }}&gt;
+        {profile === &#x27;real&#x27; ? &lt;button className=&quot;btn ghost sm&quot; onClick={() =&gt; go(async () =&gt; { await call(&#x27;auth.demo&#x27;); onDone() })}&gt;Demo-Profil öffnen (erfundene Daten)&lt;/button&gt; : &lt;button className=&quot;btn ghost sm&quot; onClick={() =&gt; { setProfile(&#x27;real&#x27;); if (!status.profiles.real) setMode(&#x27;setup&#x27;) }}&gt;Zu meinem echten Profil&lt;/button&gt;}
+        {profile === &#x27;demo&#x27; &amp;&amp; &lt;span className=&quot;note&quot;&gt;Passwort: demo-passwort-123&lt;/span&gt;}&lt;/div&gt;&lt;/div&gt;}
+    {mode === &#x27;setup&#x27; &amp;&amp; &lt;div className=&quot;panel&quot;&gt;&lt;h3&gt;Willkommen bei ATLAS – Einrichtung&lt;/h3&gt;&lt;p className=&quot;note&quot; style={{ marginTop: 0 }}&gt;Lege ein Master-Passwort fest. Alle Daten, API-Schlüssel und Bankzugänge werden damit verschlüsselt auf diesem Rechner gespeichert.&lt;/p&gt;
+      &lt;Field label=&quot;Master-Passwort (mind. 10 Zeichen)&quot;&gt;&lt;input type=&quot;password&quot; autoFocus value={pw} onChange={(e) =&gt; setPw(e.target.value)} /&gt;&lt;/Field&gt;&lt;Strength pw={pw} /&gt;
+      &lt;Field label=&quot;Passwort wiederholen&quot;&gt;&lt;input type=&quot;password&quot; value={pw2} onChange={(e) =&gt; setPw2(e.target.value)} onKeyDown={(e) =&gt; e.key === &#x27;Enter&#x27; &amp;&amp; pw.length &gt;= 10 &amp;&amp; pw === pw2 &amp;&amp; document.getElementById(&#x27;setup-go&#x27;)?.click()} /&gt;&lt;/Field&gt;
+      &lt;div className=&quot;row&quot; style={{ justifyContent: &#x27;space-between&#x27; }}&gt;&lt;span id=&quot;setup-go&quot;&gt;&lt;Btn disabled={busy || pw.length &lt; 10 || pw !== pw2} onClick={() =&gt; go(async () =&gt; { const r = await call(&#x27;auth.setup&#x27;, { password: pw, profile: &#x27;real&#x27; }); setKey(r.recoveryKey); setMode(&#x27;key&#x27;) })}&gt;Weiter&lt;/Btn&gt;&lt;/span&gt;
+        &lt;button className=&quot;btn ghost sm&quot; onClick={() =&gt; go(async () =&gt; { await call(&#x27;auth.demo&#x27;); onDone() })}&gt;Erst Demo ansehen&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;}
+    {mode === &#x27;key&#x27; &amp;&amp; &lt;div className=&quot;panel&quot;&gt;&lt;h3&gt;Dein Wiederherstellungsschlüssel&lt;/h3&gt;&lt;p className=&quot;note&quot; style={{ marginTop: 0 }}&gt;Er ist die einzige Möglichkeit, bei vergessenem Passwort wieder an deine Daten zu kommen. Schreibe ihn auf oder drucke ihn aus und bewahre ihn getrennt vom Rechner auf. Er wird nur jetzt angezeigt.&lt;/p&gt;
+      &lt;div className=&quot;recovery&quot;&gt;{key}&lt;/div&gt;&lt;div className=&quot;row&quot; style={{ margin: &#x27;12px 0&#x27;, justifyContent: &#x27;space-between&#x27; }}&gt;&lt;Btn kind=&quot;ghost&quot; small onClick={() =&gt; { void navigator.clipboard?.writeText(key); toast(&#x27;Kopiert&#x27;) }}&gt;Kopieren&lt;/Btn&gt;&lt;Btn kind=&quot;ghost&quot; small onClick={() =&gt; window.print()}&gt;Drucken&lt;/Btn&gt;&lt;/div&gt;
+      &lt;label className=&quot;row c&quot; style={{ gap: 8, marginBottom: 12 }}&gt;&lt;input type=&quot;checkbox&quot; checked={ack} onChange={(e) =&gt; setAck(e.target.checked)} /&gt;Ich habe den Schlüssel sicher notiert.&lt;/label&gt;&lt;Btn disabled={!ack} onClick={onDone}&gt;ATLAS starten&lt;/Btn&gt;&lt;/div&gt;}
+    {mode === &#x27;recover&#x27; &amp;&amp; &lt;div className=&quot;panel&quot;&gt;&lt;h3&gt;Passwort zurücksetzen&lt;/h3&gt;
+      &lt;Field label=&quot;Wiederherstellungsschlüssel&quot;&gt;&lt;input value={rk} onChange={(e) =&gt; setRk(e.target.value)} placeholder=&quot;XXXX-XXXX-XXXX-…&quot; /&gt;&lt;/Field&gt;
+      &lt;Field label=&quot;Neues Master-Passwort (mind. 10 Zeichen)&quot;&gt;&lt;input type=&quot;password&quot; value={pw} onChange={(e) =&gt; setPw(e.target.value)} /&gt;&lt;/Field&gt;
+      &lt;div className=&quot;row&quot; style={{ justifyContent: &#x27;space-between&#x27; }}&gt;&lt;Btn disabled={busy || !rk || pw.length &lt; 10} onClick={() =&gt; go(async () =&gt; { await call(&#x27;auth.recover&#x27;, { profile, recoveryKey: rk, newPassword: pw }); toast(&#x27;Passwort neu gesetzt&#x27;); onDone() })}&gt;Zurücksetzen&lt;/Btn&gt;&lt;button className=&quot;btn ghost sm&quot; onClick={() =&gt; setMode(&#x27;login&#x27;)}&gt;Zurück&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;}
+    &lt;p className=&quot;note&quot; style={{ marginTop: 16 }}&gt;ATLAS Private Finance · Version {status.version} · Daten bleiben lokal und verschlüsselt&lt;/p&gt;
+  &lt;/div&gt;&lt;/div&gt;
+}
+function App() {
+  const { toast, node } = useToast()
+  const [status, setStatus] = useState&lt;any&gt;(null), [boot, setBoot] = useState&lt;any&gt;(null), [page, setPage] = useState(&#x27;cockpit&#x27;), [navArg, setNavArg] = useState&lt;any&gt;(null), [tick, setTick] = useState(0)
+  const [range, setRangeS] = useState&lt;Range&gt;({ label: &#x27;Letzte 12 Monate&#x27;, from: &#x27;&#x27;, to: &#x27;&#x27; }), rangeInit = useRef(false)
+  const loadStatus = useCallback(async () =&gt; setStatus(await call(&#x27;app.status&#x27;)), [])
+  const reload = useCallback(async () =&gt; { const b = await call(&#x27;boot&#x27;); b.today = (await call(&#x27;app.status&#x27;)).today; setBoot(b) }, [])
+  const bump = useCallback(() =&gt; { setTick((t) =&gt; t + 1); void reload() }, [reload])
+  const enter = useCallback(async () =&gt; {
+    try { const imp = await call(&#x27;secrets.importEnv&#x27;); if (imp.imported) toast(&#x27;YAXI-Schlüssel aus deiner alten Installation übernommen&#x27;) } catch { /* optional */ }
+    const b = await call(&#x27;boot&#x27;); const st = await call(&#x27;app.status&#x27;); b.today = st.today; setBoot(b)
+    if (!rangeInit.current) { rangeInit.current = true; const p = presets(st.today, b.epochs).find((x) =&gt; x.label === &#x27;Letzte 12 Monate&#x27;)!; setRangeS(b.settings.ui?.range ?? p) }
+  }, [toast])
+  useEffect(() =&gt; { void loadStatus() }, [loadStatus])
+  useEffect(() =&gt; onEvent((e) =&gt; { if (e.type === &#x27;locked&#x27;) { setBoot(null); void loadStatus() } }), [loadStatus])
+  useEffect(() =&gt; { if (!boot) return; let last = 0; const f = () =&gt; { const n = Date.now(); if (n - last &gt; 20000) { last = n; void call(&#x27;ping&#x27;) } }; window.addEventListener(&#x27;mousemove&#x27;, f); window.addEventListener(&#x27;keydown&#x27;, f); return () =&gt; { window.removeEventListener(&#x27;mousemove&#x27;, f); window.removeEventListener(&#x27;keydown&#x27;, f) } }, [boot])
+  const nav = useCallback((p: string, arg?: any) =&gt; { setPage(p); setNavArg(arg ?? null) }, [])
+  useEffect(() =&gt; { window.__nav = (p) =&gt; nav(p) }, [nav])
+  const setRange = (r: Range) =&gt; { setRangeS(r); void call(&#x27;settings.set&#x27;, { ui: { range: r } }).catch(() =&gt; {}) }
+  if (!status) return &lt;div className=&quot;empty&quot; style={{ paddingTop: 200 }}&gt;Lade …&lt;/div&gt;
+  if (!boot) return &lt;&gt;{&lt;Auth status={status} toast={toast} onDone={() =&gt; { void enter() }} /&gt;}{node}&lt;/&gt;
+  const Page = PAGE[page] ?? Cockpit, [title, sub] = TITLES[page] ?? [&#x27;&#x27;, &#x27;&#x27;]
+  const ctx = { boot, reload, range, setRange, tick, bump, nav, toast, navArg }
+  return &lt;AppCtx.Provider value={ctx}&gt;&lt;div className=&quot;app&quot;&gt;
+    &lt;aside className=&quot;side&quot;&gt;&lt;div className=&quot;logo&quot;&gt;&lt;img src=&quot;logo.png&quot; alt=&quot;ATLAS&quot; /&gt;&lt;/div&gt;
+      &lt;nav&gt;{NAV.map(([k, l], i) =&gt; k === &#x27;&#x27; ? &lt;div key={i} className=&quot;grp&quot;&gt;{l}&lt;/div&gt; : &lt;a key={k} className={page === k ? &#x27;on&#x27; : &#x27;&#x27;} onClick={() =&gt; nav(k)}&gt;{l}&lt;/a&gt;)}&lt;/nav&gt;
+      &lt;footer&gt;{boot.profile === &#x27;demo&#x27; &amp;&amp; &lt;span className=&quot;badge gold&quot;&gt;Demo-Profil · erfundene Daten&lt;/span&gt;}&lt;a style={{ padding: 0, border: 0, color: &#x27;var(--ink)&#x27; }} onClick={async () =&gt; { await call(&#x27;auth.lock&#x27;); setBoot(null); void loadStatus() }}&gt;🔒 Sperren&lt;/a&gt;&lt;span&gt;Version {status.version}&lt;/span&gt;&lt;/footer&gt;&lt;/aside&gt;
+    &lt;div className=&quot;main&quot;&gt;&lt;div className=&quot;topbar&quot;&gt;&lt;div&gt;&lt;h1&gt;{title}&lt;/h1&gt;&lt;div className=&quot;sub&quot;&gt;{sub}&lt;/div&gt;&lt;/div&gt;&lt;div className=&quot;grow&quot; /&gt;{![&#x27;ask&#x27;, &#x27;settings&#x27;, &#x27;reports&#x27;, &#x27;sync&#x27;, &#x27;accounts&#x27;, &#x27;future&#x27;].includes(page) &amp;&amp; &lt;RangeSelect range={range} setRange={setRange} boot={boot} /&gt;}&lt;/div&gt;
+      &lt;div className=&quot;content&quot;&gt;&lt;Page key={page + tick * 0} /&gt;&lt;/div&gt;&lt;/div&gt;{node}&lt;/div&gt;&lt;/AppCtx.Provider&gt;
+}
+createRoot(document.getElementById(&#x27;root&#x27;)!).render(&lt;App /&gt;)
+void Btn
+</code></pre></body></html>

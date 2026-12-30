@@ -1,0 +1,136 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/core/finmath.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/core/finmath.ts</p><h1>Quellcode/src/core/finmath.ts</h1><p>7674 Bytes, SHA-256 1aab7252c46ae994b5d375b6c8a1112a8a246c6e2fab955305efdd6ead92eb1f</p><p><a href="../../../../raw/Quellcode/src/core/finmath.ts.txt">Rohtext</a></p><pre><code>// Finanzmathematik: exakt nach den vereinbarten Formeln. Alle Funktionen sind rein und deterministisch.
+export type Timing = &#x27;end&#x27; | &#x27;begin&#x27; // nachschüssig (Monatsende) | vorschüssig (Monatsanfang)
+
+/** i = (1 + r_pa)^(1/12) - 1  (äquivalenter Monatszins aus effektiver Jahresrendite) */
+export const monthlyRate = (rPa: number) =&gt; Math.pow(1 + rPa, 1 / 12) - 1
+
+/** A(n,i) = ((1+i)^n - 1) / i ; Sonderfall i = 0: A = n */
+export function annuityFactor(n: number, i: number): number {
+  if (Math.abs(i) &lt; 1e-14) return n
+  return (Math.pow(1 + i, n) - 1) / i
+}
+
+export interface FvInput { pv: number; pmt: number; rPa: number; months: number; timing?: Timing }
+/** FV = PV(1+i)^n + PMT·A(n,i)  bzw. vorschüssig  FV = PV(1+i)^n + PMT·(1+i)·A(n,i) ;  i = 0: FV = PV + PMT·n */
+export function futureValue({ pv, pmt, rPa, months, timing = &#x27;end&#x27; }: FvInput): number {
+  const i = monthlyRate(rPa)
+  if (Math.abs(i) &lt; 1e-14) return pv + pmt * months
+  const k = timing === &#x27;begin&#x27; ? 1 + i : 1
+  return pv * Math.pow(1 + i, months) + pmt * k * annuityFactor(months, i)
+}
+export const netReturn = (rPa: number, ter = 0) =&gt; rPa - ter
+export const realReturn = (rPa: number, infl: number) =&gt; (1 + rPa) / (1 + infl) - 1
+
+/** Erforderliche Sparrate, um in `months` Monaten `target` zu erreichen */
+export function requiredPmt({ target, pv, rPa, months, timing = &#x27;end&#x27; }: { target: number; pv: number; rPa: number; months: number; timing?: Timing }): number {
+  const i = monthlyRate(rPa)
+  if (months &lt;= 0) return 0
+  if (Math.abs(i) &lt; 1e-14) return (target - pv) / months
+  const k = timing === &#x27;begin&#x27; ? 1 + i : 1
+  return (target - pv * Math.pow(1 + i, months)) / (k * annuityFactor(months, i))
+}
+
+/** Dauer bis zum Ziel in Monaten (geschlossen gelöst); null wenn nicht erreichbar */
+export function monthsToTarget({ target, pv, pmt, rPa, timing = &#x27;end&#x27; }: { target: number; pv: number; pmt: number; rPa: number; timing?: Timing }): number | null {
+  if (pv &gt;= target) return 0
+  const i = monthlyRate(rPa)
+  if (Math.abs(i) &lt; 1e-14) return pmt &gt; 0 ? (target - pv) / pmt : null
+  const k = timing === &#x27;begin&#x27; ? 1 + i : 1
+  const c = (pmt * k) / i
+  const num = target + c, den = pv + c
+  if (den &lt;= 0 || num &lt;= 0 || num / den &lt;= 1) return null
+  return Math.log(num / den) / Math.log(1 + i)
+}
+
+export interface PathPoint { month: number; value: number; contributed: number }
+/** Deterministischer Verlauf Monat für Monat (Kontrolle zur Formel); optional dynamische Sparrate */
+export function deterministicPath(p: FvInput &amp; { pmtGrowthPa?: number }): PathPoint[] {
+  const i = monthlyRate(p.rPa), out: PathPoint[] = []
+  let v = p.pv, contributed = p.pv
+  out.push({ month: 0, value: v, contributed })
+  for (let m = 1; m &lt;= p.months; m++) {
+    const pmt = p.pmt * Math.pow(1 + (p.pmtGrowthPa ?? 0), Math.floor((m - 1) / 12))
+    v = p.timing === &#x27;begin&#x27; ? (v + pmt) * (1 + i) : v * (1 + i) + pmt
+    contributed += pmt
+    out.push({ month: m, value: v, contributed })
+  }
+  return out
+}
+
+/** Interner Zinsfuß (XIRR), Tageszählung /365, Bisektion. null, wenn nicht lösbar. */
+export function xirr(flows: { date: string; amount: number }[]): number | null {
+  const fl = flows.filter((f) =&gt; Math.abs(f.amount) &gt; 1e-9).sort((a, b) =&gt; (a.date &lt; b.date ? -1 : 1))
+  if (fl.length &lt; 2 || !fl.some((f) =&gt; f.amount &lt; 0) || !fl.some((f) =&gt; f.amount &gt; 0)) return null
+  const t0 = Date.parse(fl[0]!.date + &#x27;T00:00:00Z&#x27;)
+  const yrs = fl.map((f) =&gt; (Date.parse(f.date + &#x27;T00:00:00Z&#x27;) - t0) / 86400000 / 365)
+  const npv = (r: number) =&gt; fl.reduce((s, f, k) =&gt; s + f.amount / Math.pow(1 + r, yrs[k]!), 0)
+  let lo = -0.9999, hi = 100
+  let flo = npv(lo)
+  const fhi = npv(hi)
+  if (!isFinite(flo) || !isFinite(fhi) || flo * fhi &gt; 0) return null
+  for (let it = 0; it &lt; 300; it++) {
+    const mid = (lo + hi) / 2, fm = npv(mid)
+    if (Math.abs(fm) &lt; 1e-9 || hi - lo &lt; 1e-12) return mid
+    if (flo * fm &lt; 0) hi = mid; else { lo = mid; flo = fm }
+  }
+  return (lo + hi) / 2
+}
+
+// ---------- Monte Carlo ----------
+export function mulberry32(seed: number) {
+  let a = seed &gt;&gt;&gt; 0
+  return () =&gt; { a = (a + 0x6d2b79f5) &gt;&gt;&gt; 0; let t = a; t = Math.imul(t ^ (t &gt;&gt;&gt; 15), t | 1); t ^= t + Math.imul(t ^ (t &gt;&gt;&gt; 7), t | 61); return ((t ^ (t &gt;&gt;&gt; 14)) &gt;&gt;&gt; 0) / 4294967296 }
+}
+export function gaussian(rnd: () =&gt; number) { let u = 0; while (u === 0) u = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd()) }
+
+export interface McInput { pv: number; pmt: number; rPa: number; sigmaPa: number; months: number; timing?: Timing; paths?: number; seed?: number; target?: number; pmtGrowthPa?: number }
+export interface McResult {
+  months: number; paths: number
+  p05: number[]; p25: number[]; p50: number[]; p75: number[]; p95: number[]; mean: number[]
+  contributed: number[]; deterministic: number[]
+  final: { mean: number; p05: number; p25: number; p50: number; p75: number; p95: number }
+  probTargetAtEnd: number | null; probTargetEver: number | null
+  probLoss: number
+}
+/**
+ * Monte Carlo mit log-normalen Monatsrenditen. Der Drift ist so korrigiert, dass der ERWARTETE Zuwachs je Monat
+ * exakt (1+r_pa)^(1/12) entspricht: ln(1+R) ~ N(ln(1+i) - s²/2, s²), s = σ_pa/√12. Der Mittelwert stimmt damit mit der FV-Formel überein.
+ */
+export function monteCarlo(p: McInput): McResult {
+  const n = p.months, N = p.paths ?? 5000
+  const i = monthlyRate(p.rPa), s = p.sigmaPa / Math.sqrt(12)
+  const mu = Math.log(1 + i) - (s * s) / 2
+  const rnd = mulberry32(p.seed ?? 12345)
+  const grid = new Float32Array(N * (n + 1))
+  const ever = p.target != null ? new Uint8Array(N) : null
+  let hitEnd = 0
+  const contributed: number[] = [p.pv]
+  for (let m = 1; m &lt;= n; m++) contributed.push(contributed[m - 1]! + p.pmt * Math.pow(1 + (p.pmtGrowthPa ?? 0), Math.floor((m - 1) / 12)))
+  for (let k = 0; k &lt; N; k++) {
+    let v = p.pv; grid[k * (n + 1)] = v
+    for (let m = 1; m &lt;= n; m++) {
+      const g = Math.exp(mu + s * gaussian(rnd))
+      const pmt = p.pmt * Math.pow(1 + (p.pmtGrowthPa ?? 0), Math.floor((m - 1) / 12))
+      v = p.timing === &#x27;begin&#x27; ? (v + pmt) * g : v * g + pmt
+      grid[k * (n + 1) + m] = v
+      if (ever &amp;&amp; v &gt;= p.target!) ever[k] = 1
+    }
+    if (p.target != null &amp;&amp; v &gt;= p.target) hitEnd++
+  }
+  const pct = (arr: Float32Array, q: number) =&gt; { const idx = (arr.length - 1) * q, lo = Math.floor(idx), hi = Math.ceil(idx); return arr[lo]! * (hi - idx) + arr[hi]! * (idx - lo) }
+  const out: McResult = { months: n, paths: N, p05: [], p25: [], p50: [], p75: [], p95: [], mean: [], contributed, deterministic: deterministicPath({ pv: p.pv, pmt: p.pmt, rPa: p.rPa, months: n, timing: p.timing ?? &#x27;end&#x27;, pmtGrowthPa: p.pmtGrowthPa ?? 0 }).map((x) =&gt; x.value), final: { mean: 0, p05: 0, p25: 0, p50: 0, p75: 0, p95: 0 }, probTargetAtEnd: null, probTargetEver: null, probLoss: 0 }
+  const col = new Float32Array(N)
+  for (let m = 0; m &lt;= n; m++) {
+    let sum = 0
+    for (let k = 0; k &lt; N; k++) { const x = grid[k * (n + 1) + m]!; col[k] = x; sum += x }
+    col.sort()
+    out.p05.push(pct(col, 0.05)); out.p25.push(pct(col, 0.25)); out.p50.push(pct(col, 0.5)); out.p75.push(pct(col, 0.75)); out.p95.push(pct(col, 0.95)); out.mean.push(sum / N)
+  }
+  out.final = { mean: out.mean[n]!, p05: out.p05[n]!, p25: out.p25[n]!, p50: out.p50[n]!, p75: out.p75[n]!, p95: out.p95[n]! }
+  if (p.target != null) { out.probTargetAtEnd = hitEnd / N; out.probTargetEver = ever!.reduce((a, b) =&gt; a + b, 0) / N }
+  let loss = 0; for (let k = 0; k &lt; N; k++) if (grid[k * (n + 1) + n]! &lt; contributed[n]!) loss++
+  out.probLoss = loss / N
+  return out
+}
+export const opportunityCost = (amount: number, rPa: number, years: number) =&gt; amount * Math.pow(1 + rPa, years)
+</code></pre></body></html>

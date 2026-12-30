@@ -1,0 +1,13 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>START_ATLAS.bat</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../index.html">Start</a> / START_ATLAS.bat</p><h1>START_ATLAS.bat</h1><p>282 Bytes, SHA-256 1a952cc0b11f1ce8ad6229f20fe9ab9fb9fac89a8189c2654d060456d31c5ce0</p><p><a href="../raw/START_ATLAS.bat.txt">Rohtext</a></p><pre><code>@echo off
+set &quot;T=%LOCALAPPDATA%\Programs\ATLAS\ATLAS.exe&quot;
+if exist &quot;%T%&quot; (
+  start &quot;&quot; &quot;%T%&quot;
+  exit /b 0
+)
+if exist &quot;%~dp0ATLAS\ATLAS.exe&quot; (
+  start &quot;&quot; &quot;%~dp0ATLAS\ATLAS.exe&quot;
+  exit /b 0
+)
+echo ATLAS ist noch nicht installiert. Bitte zuerst INSTALL.bat ausfuehren.
+pause
+</code></pre></body></html>

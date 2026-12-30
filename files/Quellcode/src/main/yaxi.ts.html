@@ -1,0 +1,141 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/main/yaxi.ts</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/main/yaxi.ts</p><h1>Quellcode/src/main/yaxi.ts</h1><p>11394 Bytes, SHA-256 7130f58cdf920c77cbe2154fc6375feff0aff5fdcf431c54050b6935d2cb1ae7</p><p><a href="../../../../raw/Quellcode/src/main/yaxi.ts.txt">Rohtext</a></p><pre><code>import * as crypto from &#x27;node:crypto&#x27;
+import jwt from &#x27;jsonwebtoken&#x27;
+import { RoutexClient } from &#x27;routex-client&#x27;
+import type { Doc } from &#x27;../shared/types&#x27;
+import { AtlasError } from &#x27;../shared/errors&#x27;
+import { addDays, todayISO } from &#x27;../core/dates&#x27;
+import { commitImport, uid, audit } from &#x27;../core/finance&#x27;
+import type { ParsedRow } from &#x27;../core/importers&#x27;
+
+export interface PromptSpec { kind: &#x27;select&#x27; | &#x27;field&#x27;; message: string; options?: { key: string; label: string; explanation?: string }[]; secret?: boolean; image?: string }
+export interface SyncUI { prompt(p: PromptSpec): Promise&lt;string&gt;; notice(n: { message: string; image?: string } | null): void; log(m: string): void; cancelled(): boolean }
+export type SyncMode = { type: &#x27;since&#x27; } | { type: &#x27;all&#x27; } | { type: &#x27;days&#x27;; days: number } | { type: &#x27;from&#x27;; from: string }
+export interface SyncSummary { accounts: { id: string; name: string; added: number; skipped: number; error?: string }[]; balances: number; newAccounts: number }
+
+const wait = (ms: number) =&gt; new Promise&lt;void&gt;((r) =&gt; setTimeout(r, ms))
+export function mapError(e: any): AtlasError {
+  if (e instanceof AtlasError) return e
+  const n = String(e?.constructor?.name ?? &#x27;&#x27;), m = String(e?.message ?? e)
+  if (/InvalidCredentials|Unauthorized/i.test(n) || /invalid credentials/i.test(m)) return new AtlasError(&#x27;ATL-3101&#x27;)
+  if (/Cancel|Expired|Timeout/i.test(n) || /abgebrochen|timed out|zeit/i.test(m)) return new AtlasError(&#x27;ATL-3102&#x27;)
+  if (/Network|fetch failed|ENOTFOUND|ECONN|EAI_AGAIN|certificate/i.test(n + m)) return new AtlasError(&#x27;ATL-3104&#x27;, m)
+  return new AtlasError(&#x27;ATL-3106&#x27;, `${n ? n + &#x27;: &#x27; : &#x27;&#x27;}${m}`.slice(0, 300))
+}
+function ticketFactory(doc: Doc) {
+  const kid = doc.secrets.yaxiKeyId, sec = doc.secrets.yaxiSecret
+  if (!kid || !sec) throw new AtlasError(&#x27;ATL-3001&#x27;)
+  return (service: string, data: any) =&gt; jwt.sign({ data: { service, id: crypto.randomUUID(), data } }, Buffer.from(sec, &#x27;base64&#x27;), { expiresIn: &#x27;10m&#x27;, keyid: kid })
+}
+function openJwt(doc: Doc, token: string): { payload: any; verified: boolean } {
+  try { return { payload: jwt.verify(token, Buffer.from(doc.secrets.yaxiSecret!, &#x27;base64&#x27;)), verified: true } } catch { return { payload: jwt.decode(token), verified: false } }
+}
+export async function searchBanks(doc: Doc, term: string, client: any = new RoutexClient()) {
+  const t = ticketFactory(doc)(&#x27;Accounts&#x27;, null)
+  try {
+    const banks: any[] = await client.search({ ticket: t, filters: [{ term }], ibanDetection: true, limit: 20 })
+    return banks.map((b) =&gt; ({ id: b.id, displayName: b.displayName, userId: b.userId, password: b.password, advice: b.advice }))
+  } catch (e) { throw mapError(e) }
+}
+const cents = (v: any) =&gt; { const x = typeof v === &#x27;number&#x27; ? v : parseFloat(String(v).replace(&#x27;,&#x27;, &#x27;.&#x27;)); return isFinite(x) ? Math.round(x * 100 + (x &lt; 0 ? -1e-9 : 1e-9)) : 0 }
+function normTx(t: any): ParsedRow | null {
+  const status = String(t.status ?? &#x27;&#x27;)
+  if (/pend|prebook|vorgemerkt|information/i.test(status)) return null
+  const c = cents(t.amount?.amount ?? 0), party = c &lt; 0 ? t.creditor : t.debtor
+  const date = String(t.bookingDate ?? t.valueDate ?? t.transactionDate ?? &#x27;&#x27;).slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+  const purpose = Array.isArray(t.remittanceInformation) ? t.remittanceInformation.join(&#x27; &#x27;) : String(t.remittanceInformation ?? t.additionalInformation ?? &#x27;&#x27;)
+  return { date, cents: c, currency: t.amount?.currency ?? &#x27;EUR&#x27;, counterparty: String(party?.name ?? &#x27;&#x27;).trim(), counterIban: party?.iban ? String(party.iban).replace(/\s/g, &#x27;&#x27;) : undefined, purpose: purpose.replace(/\s+/g, &#x27; &#x27;).trim(), raw: &#x27;&#x27; }
+}
+
+/** Bankabruf: Konten → Salden → Umsätze (ab letztem Datenübertrag, komplett oder Zeitraum). Zugangsdaten stammen aus dem verschlüsselten Tresor. */
+export async function runSync(doc: Doc, connId: string, mode: SyncMode, ui: SyncUI, creds: { userId: string; password: string }, client: any = new RoutexClient()): Promise&lt;SyncSummary&gt; {
+  const conn = doc.connections.find((c) =&gt; c.id === connId); if (!conn) throw new AtlasError(&#x27;ATL-9001&#x27;, &#x27;Verbindung unbekannt&#x27;)
+  const issue = ticketFactory(doc)
+  const api: any = {
+    Accounts: { respond: (o: any) =&gt; client.respondAccounts(o), confirm: (o: any) =&gt; client.confirmAccounts(o) },
+    Balances: { respond: (o: any) =&gt; client.respondBalances(o), confirm: (o: any) =&gt; client.confirmBalances(o) },
+    Transactions: { respond: (o: any) =&gt; client.respondTransactions(o), confirm: (o: any) =&gt; client.confirmTransactions(o) }
+  }
+  const drive = async (svc: string, ticket: string, first: () =&gt; Promise&lt;any&gt;): Promise&lt;any&gt; =&gt; {
+    let res = await first(); const started = Date.now()
+    for (;;) {
+      if (ui.cancelled()) throw new AtlasError(&#x27;ATL-3102&#x27;, &#x27;abgebrochen&#x27;)
+      if (res &amp;&amp; typeof res.jwt === &#x27;string&#x27;) { ui.notice(null); return res }
+      if (res?.url || res?.handle) throw new AtlasError(&#x27;ATL-3103&#x27;)
+      const input = res?.input; if (!input) throw new AtlasError(&#x27;ATL-3106&#x27;, &#x27;Antwort ohne Eingabeaufforderung&#x27;)
+      const image = res.image ? &#x27;data:&#x27; + res.image.mimeType + &#x27;;base64,&#x27; + Buffer.from(res.image.data).toString(&#x27;base64&#x27;) : undefined
+      if (Array.isArray(input.options)) { ui.notice(null); const key = await ui.prompt({ kind: &#x27;select&#x27;, message: res.message ?? &#x27;Bitte auswählen&#x27;, options: input.options, image }); res = await api[svc].respond({ ticket, context: input.context, response: key }) }
+      else if (input.secrecyLevel) { ui.notice(null); const v = await ui.prompt({ kind: &#x27;field&#x27;, message: res.message ?? &#x27;Bitte eingeben&#x27;, secret: input.secrecyLevel === &#x27;PASSWORD&#x27;, image }); res = await api[svc].respond({ ticket, context: input.context, response: v }) }
+      else {
+        if (Date.now() - started &gt; 5 * 60_000) throw new AtlasError(&#x27;ATL-3102&#x27;, &#x27;Zeitüberschreitung (5 Minuten)&#x27;)
+        ui.notice({ message: res.message ?? &#x27;Bitte bestätige die Anmeldung in deiner Bank-App.&#x27;, image })
+        await wait((Number(input.pollingDelaySecs) || 1) * 1000)
+        res = await api[svc].confirm({ ticket, context: input.context })
+      }
+    }
+  }
+  let session: any, connectionData: any
+  const take = (r: any) =&gt; { session = r.session ?? session; connectionData = r.connectionData ?? connectionData }
+  const access = (): any =&gt; (connectionData ? { connectionData, session } : { credentials: { connectionId: conn.yaxiId, userId: creds.userId, password: creds.password }, session })
+  try {
+    // 1) Konten
+    ui.log(`Verbinde mit ${conn.displayName} …`)
+    const tAcc = issue(&#x27;Accounts&#x27;, null)
+    const r1 = await drive(&#x27;Accounts&#x27;, tAcc, () =&gt; client.accounts({ ticket: tAcc, credentials: { connectionId: conn.yaxiId, userId: creds.userId, password: creds.password }, fields: [], filter: undefined }))
+    take(r1)
+    const acc = openJwt(doc, r1.jwt), raw = acc.payload?.data?.data, list: any[] = Array.isArray(raw) ? raw : raw?.accounts ?? []
+    ui.log(`${list.length} Konto/Konten gefunden.`)
+    const summary: SyncSummary = { accounts: [], balances: 0, newAccounts: 0 }
+    const mine: { id: string; iban: string; currency: string; name: string }[] = []
+    for (const a of list) {
+      const iban = String(a.iban ?? &#x27;&#x27;).replace(/\s/g, &#x27;&#x27;), num = String(a.number ?? &#x27;&#x27;)
+      let acct = doc.accounts.find((x) =&gt; (iban &amp;&amp; x.iban?.replace(/\s/g, &#x27;&#x27;) === iban))
+      if (!acct) {
+        acct = { id: uid(), name: a.displayName ?? a.name ?? a.productName ?? `Konto ${(iban || num).slice(-4)}`, type: /spar|saving/i.test(String(a.type ?? a.productName ?? &#x27;&#x27;)) ? &#x27;savings&#x27; : &#x27;checking&#x27;, role: &#x27;other&#x27;, iban: iban || undefined, currency: a.currency ?? &#x27;EUR&#x27;, connectionId: conn.id, needsSetup: true, createdAt: new Date().toISOString() }
+        doc.accounts.push(acct); summary.newAccounts++
+      } else if (!acct.connectionId) acct.connectionId = conn.id
+      mine.push({ id: acct.id, iban, currency: acct.currency, name: acct.name })
+    }
+    // 2) Salden
+    try {
+      ui.log(&#x27;Lade Salden …&#x27;)
+      const refs = mine.filter((m) =&gt; m.iban).map((m) =&gt; ({ iban: m.iban, ...(m.currency ? { currency: m.currency } : {}) }))
+      const tB = issue(&#x27;Balances&#x27;, null), rb = await drive(&#x27;Balances&#x27;, tB, () =&gt; client.balances({ ticket: tB, ...access(), accounts: refs }))
+      take(rb)
+      for (const entry of openJwt(doc, rb.jwt).payload?.data?.data?.balances ?? []) {
+        const m = mine.find((x) =&gt; x.iban &amp;&amp; x.iban === String(entry.account?.iban ?? &#x27;&#x27;).replace(/\s/g, &#x27;&#x27;)); if (!m) continue
+        const list2: any[] = entry.balances ?? [], pref = [&#x27;booked&#x27;, &#x27;closingbooked&#x27;, &#x27;interimbooked&#x27;, &#x27;available&#x27;, &#x27;expected&#x27;]
+        const pick = pref.map((p) =&gt; list2.find((b) =&gt; String(b.balanceType ?? &#x27;&#x27;).toLowerCase() === p)).find(Boolean) ?? list2[0]
+        if (!pick) continue
+        const d = String(pick.dateTime ?? &#x27;&#x27;).slice(0, 10), date = /^\d{4}-\d{2}-\d{2}$/.test(d) &amp;&amp; d &lt;= todayISO() ? d : todayISO()
+        doc.balances = doc.balances.filter((b) =&gt; !(b.accountId === m.id &amp;&amp; b.date === date &amp;&amp; b.source === &#x27;bank&#x27;))
+        doc.balances.push({ id: uid(), accountId: m.id, date, cents: cents(pick.amount), source: &#x27;bank&#x27; }); summary.balances++
+      }
+    } catch (e: any) { if (e instanceof AtlasError &amp;&amp; [&#x27;ATL-3101&#x27;, &#x27;ATL-3102&#x27;].includes(e.code)) throw e; ui.log(&#x27;Salden nicht geladen: &#x27; + mapError(e).message) }
+    // 3) Umsätze
+    for (const m of mine) {
+      if (!m.iban) continue
+      if (ui.cancelled()) throw new AtlasError(&#x27;ATL-3102&#x27;, &#x27;abgebrochen&#x27;)
+      const last = doc.transactions.filter((t) =&gt; t.accountId === m.id &amp;&amp; t.source === &#x27;bank&#x27;).reduce((mx, t) =&gt; (t.date &gt; mx ? t.date : mx), &#x27;&#x27;)
+      const ladder: string[] = mode.type === &#x27;all&#x27; || (mode.type === &#x27;since&#x27; &amp;&amp; !last) ? [&#x27;2000-01-01&#x27;, &#x27;2020-01-01&#x27;, &#x27;2023-01-01&#x27;, addDays(todayISO(), -500), addDays(todayISO(), -365), addDays(todayISO(), -180), addDays(todayISO(), -90)]
+        : mode.type === &#x27;from&#x27; ? [mode.from] : mode.type === &#x27;days&#x27; ? [addDays(todayISO(), -mode.days)] : [addDays(last, -14)]
+      let rows: ParsedRow[] | null = null, lastErr: any = null
+      for (const from of ladder) {
+        try {
+          ui.log(`Lade Umsätze ${m.iban.slice(0, 4)} … ${m.iban.slice(-4)} (ab ${from})`)
+          const tT = issue(&#x27;Transactions&#x27;, { account: { iban: m.iban, ...(m.currency ? { currency: m.currency } : {}) }, range: { from } })
+          const rt = await drive(&#x27;Transactions&#x27;, tT, () =&gt; client.transactions({ ticket: tT, ...access() })); take(rt)
+          const txs = openJwt(doc, rt.jwt).payload?.data?.data ?? []
+          rows = (Array.isArray(txs) ? txs : []).map(normTx).filter((x): x is ParsedRow =&gt; !!x); break
+        } catch (e: any) { lastErr = e; const me = mapError(e); if ([&#x27;ATL-3101&#x27;, &#x27;ATL-3102&#x27;, &#x27;ATL-3104&#x27;, &#x27;ATL-3103&#x27;].includes(me.code)) throw me; ui.log(&#x27;Zeitraum abgelehnt, versuche kürzeren …&#x27;) }
+      }
+      if (!rows) { summary.accounts.push({ id: m.id, name: m.name, added: 0, skipped: 0, error: mapError(lastErr).message }); continue }
+      const r = commitImport(doc, m.id, rows, { source: &#x27;bank&#x27;, filename: conn.displayName })
+      ui.log(`${r.added} neue Umsätze, ${r.skipped} bereits vorhanden.`)
+      summary.accounts.push({ id: m.id, name: m.name, added: r.added, skipped: r.skipped })
+    }
+    conn.lastSyncAt = new Date().toISOString(); audit(doc, &#x27;sync&#x27;, { conn: conn.displayName, accounts: summary.accounts.length })
+    return summary
+  } catch (e) { throw mapError(e) }
+}
+</code></pre></body></html>

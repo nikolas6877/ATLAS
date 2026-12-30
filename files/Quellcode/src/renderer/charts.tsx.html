@@ -1,0 +1,21 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quellcode/src/renderer/charts.tsx</title><style>:root{color-scheme:light dark}body{font:15px/1.6 system-ui;margin:2em auto;max-width:1100px;padding:0 1em}pre{overflow-x:auto;font:13px/1.45 monospace}</style><body><p><a href="../../../../index.html">Start</a> / Quellcode/src/renderer/charts.tsx</p><h1>Quellcode/src/renderer/charts.tsx</h1><p>2181 Bytes, SHA-256 c19dc09f78f1ad5c1bc065632cc2899bf1cb80fe6b024d2b48bef332bb781037</p><p><a href="../../../../raw/Quellcode/src/renderer/charts.tsx.txt">Rohtext</a></p><pre><code>import { useEffect, useRef } from &#x27;react&#x27;
+import * as echarts from &#x27;echarts/core&#x27;
+import { BarChart, LineChart, PieChart, SankeyChart, HeatmapChart } from &#x27;echarts/charts&#x27;
+import { GridComponent, TooltipComponent, LegendComponent, CalendarComponent, VisualMapComponent, MarkLineComponent, MarkAreaComponent, MarkPointComponent } from &#x27;echarts/components&#x27;
+import { CanvasRenderer } from &#x27;echarts/renderers&#x27;
+echarts.use([BarChart, LineChart, PieChart, SankeyChart, HeatmapChart, GridComponent, TooltipComponent, LegendComponent, CalendarComponent, VisualMapComponent, MarkLineComponent, MarkAreaComponent, MarkPointComponent, CanvasRenderer])
+export const PALETTE = [&#x27;#14213d&#x27;, &#x27;#b99a4a&#x27;, &#x27;#2f6b4f&#x27;, &#x27;#9b2c2c&#x27;, &#x27;#5b6b8a&#x27;, &#x27;#3f7d83&#x27;, &#x27;#7a4e6d&#x27;, &#x27;#8a5a2b&#x27;, &#x27;#7f9a74&#x27;, &#x27;#a8a08a&#x27;]
+export const base = { animation: false, color: PALETTE, textStyle: { fontFamily: &quot;&#x27;IBM Plex Sans&#x27;,&#x27;Segoe UI&#x27;,sans-serif&quot;, color: &#x27;#33405a&#x27; }, grid: { left: 58, right: 18, top: 30, bottom: 28 }, tooltip: { trigger: &#x27;axis&#x27;, backgroundColor: &#x27;#fffdf8&#x27;, borderColor: &#x27;#d9d3c3&#x27;, textStyle: { color: &#x27;#14213d&#x27;, fontSize: 12 } } }
+export const axisCommon = { axisLine: { lineStyle: { color: &#x27;#c9c2ae&#x27; } }, axisLabel: { color: &#x27;#6b7488&#x27;, fontSize: 11 }, splitLine: { lineStyle: { color: &#x27;#eee8d8&#x27; } } }
+export const kFmt = (v: number) =&gt; Math.abs(v) &gt;= 1e5 ? (v / 1e5).toLocaleString(&#x27;de-DE&#x27;, { maximumFractionDigits: 1 }) + &#x27;k&#x27; : (v / 100).toLocaleString(&#x27;de-DE&#x27;, { maximumFractionDigits: 0 })
+export function Chart({ option, height = 260, onClick }: { option: any; height?: number; onClick?: (p: any) =&gt; void }) {
+  const el = useRef&lt;HTMLDivElement&gt;(null), chart = useRef&lt;echarts.ECharts | null&gt;(null)
+  useEffect(() =&gt; {
+    const c = echarts.init(el.current!, undefined, { renderer: &#x27;canvas&#x27; }); chart.current = c
+    const ro = new ResizeObserver(() =&gt; c.resize()); ro.observe(el.current!)
+    return () =&gt; { ro.disconnect(); c.dispose(); chart.current = null }
+  }, [])
+  useEffect(() =&gt; { chart.current?.setOption({ ...base, ...option }, true); chart.current?.off(&#x27;click&#x27;); if (onClick) chart.current?.on(&#x27;click&#x27;, onClick) }, [option, onClick])
+  return &lt;div ref={el} style={{ width: &#x27;100%&#x27;, height }} /&gt;
+}
+</code></pre></body></html>
