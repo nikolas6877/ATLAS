@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.atlas
+*.env
+.env
+import.env
+*.csv
+*.log
